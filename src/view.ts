@@ -859,6 +859,7 @@ export class ComicView extends TextFileView {
 	renderAll() {
 		const root = this.contentEl;
 		const scrollTop = this.scriptEl?.scrollTop ?? 0;
+		const anchor = this.readMode ? null : this.topVisibleItem();
 		// Rebuilding removes the focused field; keep keyboard focus in this view so
 		// shortcuts (Ctrl+Z, Ctrl+E, ?) keep working without an extra click.
 		const hadFocus = root.contains(document.activeElement);
@@ -921,12 +922,15 @@ export class ComicView extends TextFileView {
 		}
 		this.renderNav();
 		this.scriptEl.scrollTop = scrollTop;
+		if (anchor && !reading) this.restoreAnchor(anchor);
 		this.updateStats();
 		this.syncFloats();
 		if (this.contentEl.isConnected && !reading) this.animateScript();
 
 		window.requestAnimationFrame(() => {
 			this.layoutMargin();
+			// The margin and image column size themselves only now; keep the same line on screen.
+			if (anchor && !reading) this.restoreAnchor(anchor);
 			if (this.focusAfterRender) {
 				const sel = this.focusSelector ?? ".st-focus-first";
 				const item = this.scriptEl.querySelector<HTMLElement>(`[data-id="${this.focusAfterRender}"]`);
@@ -946,6 +950,7 @@ export class ComicView extends TextFileView {
 	refreshScript() {
 		if (this.loadError !== null || !this.scriptEl || this.readMode) return this.renderAll();
 		const scrollTop = this.scriptEl.scrollTop;
+		const anchor = this.topVisibleItem();
 		this.scriptEl.empty();
 		this.sideEl.empty();
 		this.panelCountEls.clear();
@@ -960,9 +965,13 @@ export class ComicView extends TextFileView {
 		this.renderNav();
 		this.updateStats();
 		this.scriptEl.scrollTop = scrollTop;
+		if (anchor) this.restoreAnchor(anchor);
 		this.shownItems = new Set(Array.from(this.scriptEl.querySelectorAll<HTMLElement>(".st-sheet [data-id]"), (el) => el.dataset.id!));
 		this.syncFloats();
-		window.requestAnimationFrame(() => this.layoutMargin());
+		window.requestAnimationFrame(() => {
+			this.layoutMargin();
+			if (anchor) this.restoreAnchor(anchor);
+		});
 	}
 
 	private applyAppearance() {
@@ -2996,7 +3005,8 @@ export class ComicView extends TextFileView {
 		if (!ref?.panel) return new Notice("Add a panel first.");
 		if (isLocked(ref)) return new Notice("That panel is locked.");
 		this.insertBlockAt(ref.panel, ref.panel.blocks.length, block);
-		this.jumpTo(block.id);
+		// Only scroll when the new block landed off screen; recentering a visible one jolts the page.
+		this.jumpTo(block.id, true);
 	}
 
 	private addPanelToActivePage() {

@@ -808,6 +808,283 @@ const D0 = "Wide shot. A storm batters a lonely lighthouse on a black rock. One 
 		assert.ok(r.dy < 40, "card off by " + r.dy);
 	});
 
+	// ------------------------------------------------------------ the view keeps its place when blocks are added
+
+	/** Ten copies of the demo pages, with block comments all the way down and reference images near the end. */
+	const longScript = (demo) => {
+		const pages = [];
+		for (let k = 0; k < 5; k++) for (const p of DEMO.pages) pages.push(JSON.parse(JSON.stringify(p).replace(/"id":"([^"]+)"/g, (m, id) => `"id":"${id}-${k}"`)));
+		demo.pages = pages;
+		const blocks = pages.flatMap((p) => p.panels.flatMap((n) => n.blocks));
+		blocks.forEach((b, i) => {
+			if (i % 3 === 1) b.notes.push({ id: "n" + i, text: "A note that takes a few lines in the margin. ".repeat(3), author: "Writer", created: 0, resolved: false, replies: [] });
+			if (i >= blocks.length - 6) b.image = { path: "Demo/missing-ref-" + i + ".png", alt: "", hidden: false };
+		});
+	};
+
+	/** Scrolls to `frac` of the script and returns a block (and its field) in the middle of the view. */
+	const scrollTo = (frac) =>
+		page.evaluate(async (frac) => {
+			const s = app.workspace.getLeaf(false).view.scriptEl;
+			s.scrollTop = (s.scrollHeight - s.clientHeight) * frac;
+			await new Promise((r) => setTimeout(r, 400));
+			const box = s.getBoundingClientRect();
+			// The block starting nearest 40% down; on narrow windows blocks can be taller than the view, so line it up there.
+			const want = box.top + box.height * 0.4;
+			const el = Array.from(s.querySelectorAll(".st-sheet .st-block[data-id]"))
+				.filter((e) => e.querySelector(".st-text"))
+				.sort((a, b) => Math.abs(a.getBoundingClientRect().top - want) - Math.abs(b.getBoundingClientRect().top - want))[0];
+			if (!el) return undefined;
+			s.scrollTop += el.getBoundingClientRect().top - want;
+			await new Promise((r) => setTimeout(r, 300));
+			return el.dataset.id;
+		}, frac);
+
+	/** Screen tops of every item whose top is on screen. */
+	const tops = () =>
+		page.evaluate(() => {
+			const s = app.workspace.getLeaf(false).view.scriptEl;
+			const box = s.getBoundingClientRect();
+			const out = {};
+			for (const el of s.querySelectorAll(".st-sheet [data-id]")) {
+				const t = el.getBoundingClientRect().top;
+				if (t >= box.top && t < box.bottom) out[el.dataset.id] = t;
+			}
+			return out;
+		});
+
+	/** How far the lines above `id` (inclusive) moved; the largest absolute shift. */
+	const shiftAbove = (before, after, id) => {
+		const ids = Object.keys(before);
+		const upto = ids.indexOf(id) < 0 ? ids.length : ids.indexOf(id) + 1;
+		let worst = 0;
+		for (const k of ids.slice(0, upto)) if (k in after) worst = Math.max(worst, Math.abs(after[k] - before[k]));
+		return Math.round(worst);
+	};
+
+	/** The focused field: inside the script, on screen, and not inside `oldIds`. */
+	const focusInfo = (oldIds) =>
+		page.evaluate((oldIds) => {
+			const s = app.workspace.getLeaf(false).view.scriptEl;
+			const a = document.activeElement;
+			const item = a?.closest?.("[data-id]");
+			const r = a.getBoundingClientRect();
+			const box = s.getBoundingClientRect();
+			return { inScript: s.contains(a), id: item?.dataset.id, isNew: !!item && !oldIds.includes(item.dataset.id), onScreen: r.top >= box.top - 1 && r.bottom <= box.bottom + 1 };
+		}, oldIds);
+
+	const allIds = () => page.evaluate(() => Array.from(document.querySelectorAll(".st-sheet [data-id]"), (e) => e.dataset.id));
+
+	async function clickMenu(...titles) {
+		for (const t of titles) {
+			const p = await page.evaluate((t) => {
+				const it = Array.from(document.querySelectorAll(".menu .menu-item")).reverse().find((m) => m.querySelector(".menu-item-title")?.textContent.trim() === t);
+				if (!it) return null;
+				const r = it.getBoundingClientRect();
+				return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+			}, t);
+			assert.ok(p, `menu item "${t}" not found`);
+			await page.mouse.move(p.x, p.y);
+			await sleep(250);
+			await page.mouse.click(p.x, p.y);
+			await sleep(250);
+		}
+	}
+
+	/** Screen point on the first word of block `id`'s text (the palette can overlap the paper's left edge). */
+	const textPoint = (id) =>
+		page.evaluate((id) => {
+			const content = box(document.querySelector(`.st-sheet [data-id="${id}"] .st-text`));
+			const node = document.createTreeWalker(content, NodeFilter.SHOW_TEXT, { acceptNode: (n) => (n.textContent.trim() ? 1 : 2) }).nextNode();
+			const r = document.createRange();
+			r.setStart(node, 0);
+			r.setEnd(node, 1);
+			const b = r.getClientRects()[0];
+			return { x: b.right, y: b.top + b.height / 2 };
+		}, id);
+
+	/** Runs `add` with a block mid-view at each scroll depth and checks nothing on screen above it moves. */
+	async function keepsPlace(add, fracs = [0.4, 0.7, 0.98], prepare, appendsToPanel = false) {
+		await reset({}, longScript);
+		await sleep(400);
+		for (const frac of fracs) {
+			let id = await scrollTo(frac);
+			assert.ok(id, "no block mid-view at " + frac);
+			if (prepare) id = await prepare(id);
+			const ids = await allIds();
+			const before = await tops();
+			// Palette adds go to the end of the panel; if that's below the view, scrolling to it is right.
+			const landsOnScreen = await page.evaluate((id) => {
+				const s = app.workspace.getLeaf(false).view.scriptEl;
+				const blocks = document.querySelector(`.st-sheet [data-id="${id}"]`).parentElement.closest("[data-id]").querySelectorAll(".st-block[data-id]");
+				return blocks[blocks.length - 1].getBoundingClientRect().bottom + 60 < s.getBoundingClientRect().bottom;
+			}, id);
+			await add(id);
+			await sleep(900);
+			const after = await tops();
+			const shift = shiftAbove(before, after, id);
+			const f = await focusInfo(ids);
+			// Where the new block would sit had the view not moved: if that's below the view, scrolling to it is right.
+			const wouldBe = await page.evaluate((ids, shift) => {
+				const s = app.workspace.getLeaf(false).view.scriptEl;
+				const el = Array.from(s.querySelectorAll(".st-sheet [data-id]")).find((e) => !ids.includes(e.dataset.id));
+				return Math.round(el.getBoundingClientRect().bottom + shift - s.getBoundingClientRect().bottom);
+			}, ids, shift);
+			const hidden = wouldBe > 0;
+			if (!hidden && (landsOnScreen || !appendsToPanel)) assert.ok(shift <= 1, `at ${frac * 100}% the view moved ${shift}px (new block would end ${wouldBe}px from the view's bottom)`);
+			else if (shift > 1) console.log(`       at ${frac * 100}% the new block landed off screen (${wouldBe}px below); the view scrolled ${shift}px to it`);
+			assert.ok(f.inScript && f.isNew, `at ${frac * 100}% focus isn't in the new block: ` + JSON.stringify(f));
+			assert.ok(f.onScreen, `at ${frac * 100}% the new field is off screen`);
+			assert.equal((await allIds()).length, ids.length + 1);
+		}
+	}
+
+	await test("adding a block with the panel's + keeps the view still", async () => {
+		await keepsPlace(
+			async (id) => {
+				await page.evaluate((id) => document.querySelector(`.st-sheet [data-id="${id}"]`).parentElement.closest("[data-id]").querySelector(".st-quick-add button").click(), id);
+			},
+			undefined,
+			// Bring this panel's + row to mid-view, as a person would before clicking it; measure from the panel's last block.
+			(id) => page.evaluate(async (id) => {
+				const s = app.workspace.getLeaf(false).view.scriptEl;
+				const panel = document.querySelector(`.st-sheet [data-id="${id}"]`).parentElement.closest("[data-id]");
+				const box = s.getBoundingClientRect();
+				s.scrollTop += panel.querySelector(".st-quick-add button").getBoundingClientRect().top - (box.top + box.height / 2);
+				await new Promise((r) => setTimeout(r, 300));
+				const blocks = panel.querySelectorAll(":scope .st-block[data-id]");
+				return blocks[blocks.length - 1].dataset.id;
+			}, id)
+		);
+	});
+
+	await test("right-click → Insert below keeps the view still", async () => {
+		await keepsPlace(async (id) => {
+			const p = await textPoint(id);
+			await page.mouse.click(p.x, p.y, { button: "right" });
+			await sleep(250);
+			await clickMenu("Insert below", "Dialogue");
+		});
+	});
+
+	await test("Ctrl+Enter keeps the view still", async () => {
+		await keepsPlace(async (id) => {
+			const p = await textPoint(id);
+			await page.mouse.click(p.x, p.y);
+			await sleep(200);
+			await combo("Control", "Enter");
+		});
+	});
+
+	await test("palette chip adds to the current panel and keeps the view still", async () => {
+		await keepsPlace(async (id) => {
+			const p = await textPoint(id);
+			await page.mouse.click(p.x, p.y);
+			await sleep(150);
+			await page.evaluate(() => Array.from(document.querySelectorAll(".st-palette [draggable]")).find((c) => /dialogue/i.test(c.innerText)).click());
+		}, undefined, undefined, true);
+	});
+
+	await test("palette add that lands off screen scrolls to the new block", async () => {
+		await reset({}, longScript);
+		await sleep(400);
+		// Focus the last block of a long panel's first line, then scroll that panel's end out of view.
+		const id = await scrollTo(0.4);
+		const p = await textPoint(id);
+		await page.mouse.click(p.x, p.y);
+		await sleep(150);
+		await page.evaluate(async () => {
+			const s = app.workspace.getLeaf(false).view.scriptEl;
+			s.scrollTop += s.clientHeight * 1.5; // focus stays put, its panel is now well above the view
+			await new Promise((r) => setTimeout(r, 300));
+		});
+		const ids = await allIds();
+		await page.evaluate(() => Array.from(document.querySelectorAll(".st-palette [draggable]")).find((c) => /dialogue/i.test(c.innerText)).click());
+		await sleep(1200);
+		const f = await focusInfo(ids);
+		assert.ok(f.isNew, "focus isn't in the new block: " + JSON.stringify(f));
+		assert.ok(f.onScreen, "the new block is off screen: " + JSON.stringify(f));
+	});
+
+	await test("undo and redo after an add keep the view still", async () => {
+		await reset({}, longScript);
+		await sleep(400);
+		const id = await scrollTo(0.7);
+		const before = await tops();
+		await page.evaluate((id) => document.querySelector(`.st-sheet [data-id="${id}"]`).parentElement.closest("[data-id]").querySelector(".st-quick-add button").click(), id);
+		await sleep(900);
+		await page.keyboard.press("Escape");
+		const n = (await raws()).length;
+		await combo("Control", "z");
+		await sleep(900);
+		assert.equal((await raws()).length, n - 1);
+		assert.ok(shiftAbove(before, await tops(), id) <= 1, "undo moved the view " + shiftAbove(before, await tops(), id) + "px");
+		await combo("Control", "y");
+		await sleep(900);
+		assert.equal((await raws()).length, n);
+		assert.ok(shiftAbove(before, await tops(), id) <= 1, "redo moved the view " + shiftAbove(before, await tops(), id) + "px");
+	});
+
+	await test("delete, duplicate, collapse and read mode keep the view still; the pages list still jumps", async () => {
+		await reset({}, longScript);
+		await sleep(400);
+		const viaMenu = async (id, ...titles) => {
+			const p = await textPoint(id);
+			await page.mouse.click(p.x, p.y, { button: "right" });
+			await sleep(250);
+			await clickMenu(...titles);
+			await sleep(900);
+		};
+		for (const [label, act] of [
+			["duplicate", (id) => viaMenu(id, "Duplicate")],
+			["delete", (id) => viaMenu(id, "Delete block")],
+			["collapse", async (id) => {
+				await page.evaluate((id) => document.querySelector(`.st-sheet [data-id="${id}"]`).parentElement.closest("[data-id]").querySelector(".st-collapse").click(), id);
+				await sleep(900);
+			}],
+		]) {
+			const id = await scrollTo(0.6);
+			const anchor = id;
+			const before = await tops();
+			await act(id);
+			const after = await tops();
+			// Folding a panel reflows the comment margin's spacing on its page, so there only the top line is held.
+			const upto = label === "delete" ? Object.keys(before)[Object.keys(before).indexOf(id) - 1] : label === "collapse" ? Object.keys(before)[0] : anchor;
+			const shift = shiftAbove(before, after, upto);
+			const moved = Object.keys(before).filter((k) => k in after && Math.abs(after[k] - before[k]) > 1).map((k) => k + ":" + Math.round(after[k] - before[k]));
+			assert.ok(shift <= 1, `${label} moved the view ${shift}px (measured up to ${upto}; on screen before: ${Object.keys(before).length}; moved: ${moved.join(" ")})`);
+		}
+		// Read mode and back: the top line stays the top line.
+		await scrollTo(0.5);
+		const top0 = await page.evaluate(() => {
+			const s = app.workspace.getLeaf(false).view.scriptEl;
+			const box = s.getBoundingClientRect();
+			return Array.from(s.querySelectorAll(".st-sheet [data-id]")).find((e) => e.getBoundingClientRect().top >= box.top - 2).dataset.id;
+		});
+		await page.evaluate(() => app.workspace.getLeaf(false).view.toggleReadMode());
+		await sleep(700);
+		await page.evaluate(() => app.workspace.getLeaf(false).view.toggleReadMode());
+		await sleep(900);
+		const back = await page.evaluate((id) => {
+			const s = app.workspace.getLeaf(false).view.scriptEl;
+			const r = document.querySelector(`.st-sheet [data-id="${id}"]`).getBoundingClientRect();
+			const box = s.getBoundingClientRect();
+			return r.top - box.top;
+		}, top0);
+		assert.ok(back > -3 && back < 120, "after read mode the top line sits at " + Math.round(back));
+		// Pages list: the last page comes on screen.
+		await page.evaluate(() => Array.from(document.querySelectorAll(".st-nav-item")).pop().click());
+		await sleep(1200);
+		const seen = await page.evaluate(() => {
+			const v = app.workspace.getLeaf(false).view;
+			const id = v.doc.pages[v.doc.pages.length - 1].id;
+			const r = v.scriptEl.querySelector(`[data-id="${id}"]`).getBoundingClientRect();
+			const box = v.scriptEl.getBoundingClientRect();
+			return r.top < box.bottom && r.bottom > box.top;
+		});
+		assert.ok(seen, "the pages list didn't bring the last page on screen");
+	});
+
 	const ok = results.filter((r) => r[0] === "ok").length;
 	console.log(`${ok} passed, ${results.length - ok} failed`);
 	process.exit(results.length - ok ? 1 : 0);
