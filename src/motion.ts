@@ -19,6 +19,15 @@ export function motionAllowed(enabled: boolean): boolean {
 	}
 }
 
+/** How much bigger an element is drawn on screen than its CSS size (the paper's zoom), 1 when unknown. */
+export function screenScale(el: HTMLElement, rect = el.getBoundingClientRect()): number {
+	// Exact where the browser reports it; otherwise from the drawn size (rounded, so less exact).
+	const css = (el as HTMLElement & { currentCSSZoom?: number }).currentCSSZoom;
+	if (typeof css === "number" && css > 0) return css;
+	const z = el.offsetWidth ? rect.width / el.offsetWidth : el.offsetHeight ? rect.height / el.offsetHeight : 1;
+	return z > 0 && Number.isFinite(z) ? z : 1;
+}
+
 /** Remembers where each keyed element is on screen, before the DOM is rebuilt. */
 export function capturePositions(els: HTMLElement[], keyOf: (el: HTMLElement) => string | undefined): Map<string, number> | null {
 	const out = new Map<string, number>();
@@ -67,7 +76,11 @@ export function animateRender(
 		next.add(k);
 		if (!prev) continue;
 		if (!prev.has(k)) entering.push(el);
-		else if (from?.has(k)) moves.push([el, k, from.get(k)! - el.getBoundingClientRect().top]);
+		else if (from?.has(k)) {
+			const r = el.getBoundingClientRect();
+			// Screen distances shrink or grow with the paper's zoom; transforms are in unzoomed pixels.
+			moves.push([el, k, (from.get(k)! - r.top) / screenScale(el, r)]);
+		}
 	}
 
 	// Write phase. A child inside a moved parent only needs its offset relative to that parent.

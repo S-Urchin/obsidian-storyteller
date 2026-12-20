@@ -330,6 +330,45 @@ async function test(name, fn) {
 		assert.equal(await page.$eval(".st-zoom-level", (e) => e.textContent), "100%");
 	});
 
+	await test("comments stay level with their lines at any zoom, as compact cards with no column behind", async () => {
+		await reset((d) => {
+			// A long script, so any zoom error adds up to something visible by the last page.
+			const first = JSON.stringify(d.pages);
+			for (let k = 1; k <= 12; k++) d.pages.push(...JSON.parse(first.replace(/"id": ?"([^"]+)"/g, `"id":"$1-${k}"`)));
+			const note = (id, text, range) => ({ id, text, author: "Writer", created: 1766000000000, resolved: false, replies: [], ...(range ? { range } : {}) });
+			d.pages[0].panels[0].blocks[0].notes.push(note("z1", "On the first line."));
+			const last = d.pages[d.pages.length - 1].panels[0].blocks[0];
+			last.notes.push(note("z2", "On a word of the last page.", { start: 2, end: 7 }));
+		});
+		for (const zoom of [0.8, 1.25, 1]) {
+			const r = await page.evaluate(async (zoom) => {
+				const v = app.workspace.getLeaf(false).view;
+				v.plugin.settings.zoom = zoom;
+				v.applyAppearance();
+				v.layoutMargin();
+				await new Promise((r) => setTimeout(r, 400));
+				const off = {};
+				for (const c of v.marginEl.querySelectorAll(".st-comment[data-note]")) {
+					const block = v.scriptEl.querySelector(`.st-sheet [data-id="${c.dataset.anchor}"]`);
+					const at = (c.dataset.start !== undefined && block.querySelector(".st-cmt")) || block;
+					off[c.dataset.note] = Math.round(c.getBoundingClientRect().top - at.getBoundingClientRect().top);
+				}
+				const sheet = v.scriptEl.querySelector(".st-sheet").getBoundingClientRect().bottom;
+				const layer = v.marginEl.querySelector(".st-margin-layer").getBoundingClientRect().bottom;
+				return { off, pastPaper: Math.round(layer - sheet) };
+			}, zoom);
+			assert.ok(Math.abs(r.off.z1) <= 2 && Math.abs(r.off.z2) <= 2, `zoom ${zoom}: ${JSON.stringify(r.off)}`);
+			assert.ok(r.pastPaper <= 0, `zoom ${zoom}: cards run ${r.pastPaper}px past the paper`);
+		}
+		const look = await page.evaluate(() => {
+			const m = document.querySelector(".st-margin");
+			const card = m.querySelector('.st-comment[data-note="z2"]:not(.is-active)');
+			return { bg: getComputedStyle(m).backgroundColor, loc: getComputedStyle(card.querySelector(".st-comment-loc")).display };
+		});
+		assert.ok(look.bg === "transparent" || look.bg === "rgba(0, 0, 0, 0)", look.bg);
+		assert.equal(look.loc, "none");
+	});
+
 	await test("pop-out window: Backspace stays put and selected words can be highlighted", async () => {
 		await reset();
 		const before = new Set((await browser.pages()).map((p) => p.target()._targetId));

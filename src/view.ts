@@ -41,7 +41,7 @@ import { CharactersModal } from "./characters-modal";
 import { projectOf } from "./projects";
 import { LinkSuggest, renderLinked } from "./links";
 import { exportFolderLabel, isSystemPath, shortPath } from "./locations";
-import { animateRender, capturePositions, motionAllowed, playOnce } from "./motion";
+import { animateRender, capturePositions, motionAllowed, playOnce, screenScale } from "./motion";
 import { ensureSections, isStarred, moveToSection, newSection, presetKey, starredItems, toggleStar, typeKey } from "./palette";
 import { Block, BlockImage, BlockPreset, BlockType, ComicDoc, FreeFormat, HighlightColor, HIGHLIGHT_COLORS, ItemKind, ItemRef, NoteRange, NoteReply, Page, PaletteSection, Panel, PaperMode, SideNote } from "./types";
 
@@ -197,6 +197,8 @@ export class ComicView extends TextFileView {
 	private editingNote: string | null = null;
 	private activeNote: string | null = null;
 	private marginEl: HTMLElement | null = null;
+	/** Where each comment card was last placed, so a redrawn card slides from there instead of jumping. */
+	private cardTops = new Map<string, number>();
 	private sheetObserver: ResizeObserver | null = null;
 	private layoutQueued = false;
 
@@ -1084,6 +1086,7 @@ export class ComicView extends TextFileView {
 
 	private applyAppearance() {
 		const s = this.plugin.settings;
+		this.contentEl.toggleClass("st-still", !this.motion);
 		this.contentEl.setCssProps({ "--st-font": s.fontFamily, "--st-font-size": s.fontSize + "px", "--st-zoom": String(s.zoom) });
 		this.contentEl.removeClass("st-paper-auto", "st-paper-light", "st-paper-dark");
 		this.contentEl.addClass("st-paper-" + s.paperMode);
@@ -2646,11 +2649,13 @@ export class ComicView extends TextFileView {
 		if (!col?.isConnected || !this.scriptEl) return;
 		const layer = col.querySelector<HTMLElement>(".st-image-layer");
 		if (!layer) return;
-		const base = layer.getBoundingClientRect().top;
+		const box = layer.getBoundingClientRect();
+		const base = box.top;
+		const z = screenScale(layer, box);
 		let y = 0;
 		for (const card of Array.from(layer.querySelectorAll<HTMLElement>(".st-image-card"))) {
 			const el = this.scriptEl.querySelector<HTMLElement>(`.st-sheet [data-id="${card.dataset.anchor}"]`);
-			const top = Math.max(el ? el.getBoundingClientRect().top - base : y, y);
+			const top = Math.max(el ? (el.getBoundingClientRect().top - base) / z : y, y);
 			card.setCssStyles({ top: top + "px" });
 			y = top + card.offsetHeight + CARD_GAP;
 		}
@@ -3805,6 +3810,9 @@ export class ComicView extends TextFileView {
 			for (const reply of note.replies) this.renderReply(thread, note, reply);
 		}
 		if (!note.resolved && !editing) this.replyBox(card, note);
+		// Shown on a folded (not selected) card in place of the thread.
+		const replies = note.replies.length;
+		if (replies) card.createDiv({ cls: "st-comment-count", text: `${replies} ${replies === 1 ? "reply" : "replies"}` });
 
 		card.createDiv({ cls: "st-comment-loc", text: describeRef(ref, this.plugin.settings, this.doc) });
 		card.addEventListener("click", (e) => {
@@ -3987,7 +3995,10 @@ export class ComicView extends TextFileView {
 		if (!margin || !this.scriptEl) return;
 		const layer = margin.querySelector<HTMLElement>(".st-margin-layer");
 		if (!layer) return;
-		const base = layer.getBoundingClientRect().top;
+		const box = layer.getBoundingClientRect();
+		const base = box.top;
+		// The margin is drawn zoomed with the paper: screen distances are converted back to its own pixels.
+		const z = screenScale(layer, box);
 		const cards = Array.from(layer.querySelectorAll<HTMLElement>("[data-anchor]"));
 		const anchors = new Map<string, number>();
 		const placed = cards
@@ -4001,7 +4012,7 @@ export class ComicView extends TextFileView {
 					const host = start === undefined ? null : el?.querySelector<HTMLElement>(".st-text");
 					const ed = host ? this.editorOf.get(host) : undefined;
 					const at = (ed ? ed.coordsAt(Number(start)) : host ? this.staticCoords(host, Number(start)) : null) ?? el?.getBoundingClientRect();
-					anchors.set(key, at ? at.top - base : 0);
+					anchors.set(key, at ? (at.top - base) / z : 0);
 				}
 				return { card, order, want: Math.max(0, anchors.get(key)!), top: 0, h: card.offsetHeight };
 			})
@@ -4020,7 +4031,26 @@ export class ComicView extends TextFileView {
 			if (shift < 0) for (const p of placed) p.top -= shift;
 			for (let i = 1; i < placed.length; i++) placed[i].top = Math.max(placed[i].top, placed[i - 1].top + placed[i - 1].h + CARD_GAP);
 		}
-		for (const p of placed) p.card.setCssStyles({ top: p.top + "px" });
+		// Cards that would run past the end of the paper move up instead, as far as there's room.
+		const sheet = this.scriptEl.querySelector<HTMLElement>(".st-sheet");
+		const end = sheet ? (sheet.getBoundingClientRect().bottom - base) / z : Infinity;
+		let limit = end;
+		for (let i = placed.length - 1; i >= 0 && placed[i].top + placed[i].h > limit; i--) {
+			placed[i].top = Math.max(0, limit - placed[i].h);
+			limit = placed[i].top - CARD_GAP;
+		}
+		for (let i = 1; i < placed.length; i++) placed[i].top = Math.max(placed[i].top, placed[i - 1].top + placed[i - 1].h + CARD_GAP);
+		// A card drawn afresh (after a redraw) starts where it was and slides to its new place.
+		const keyOf = (card: HTMLElement) => card.dataset.note ?? "draft:" + card.dataset.anchor;
+		const fresh = this.motion ? placed.filter((p) => !p.card.style.top && this.cardTops.has(keyOf(p.card))) : [];
+		for (const p of fresh) p.card.setCssStyles({ transition: "none", top: this.cardTops.get(keyOf(p.card)) + "px" });
+		if (fresh.length) void layer.offsetHeight;
+		for (const p of fresh) p.card.style.removeProperty("transition");
+		this.cardTops.clear();
+		for (const p of placed) {
+			p.card.setCssStyles({ top: p.top + "px" });
+			this.cardTops.set(keyOf(p.card), p.top);
+		}
 		const bottom = placed.length ? placed[placed.length - 1].top + placed[placed.length - 1].h : 0;
 		layer.setCssStyles({ height: bottom + "px" });
 

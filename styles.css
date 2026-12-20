@@ -43,7 +43,6 @@
 	--st-shadow: rgba(60, 64, 67, 0.3);
 	--st-shadow-soft: rgba(60, 64, 67, 0.15);
 	--st-sheet-edge: transparent;
-	--st-margin-bg: transparent;
 }
 .st-root.st-paper-light,
 .theme-light .st-root.st-paper-auto {
@@ -70,7 +69,6 @@
 	--st-card-bg: #2f2f2f;
 	--st-card-fg: #f2f2f2;
 	--st-card-border: #4d4d4d;
-	--st-margin-bg: #262626;
 	--st-desk: #0a0a0a;
 	--st-revise: #f28b82;
 	--st-revise-fg: #202124;
@@ -611,8 +609,6 @@
 	align-self: stretch;
 	font-family: var(--font-interface);
 	font-size: 13px;
-	background: var(--st-margin-bg);
-	transition: background-color 250ms ease;
 }
 .st-margin.is-collapsed { flex-basis: 36px; }
 .st-margin-head {
@@ -737,6 +733,32 @@
 .st-reply-box:focus-within .st-comment-buttons,
 .st-reply-box.has-text .st-comment-buttons { display: flex; }
 
+/* Cards fold to a compact summary (author, two lines, reply count) until selected, so more fit
+   level with their lines; the selected card opens with its thread, reply box and actions. */
+.st-comment:not(.is-active):not(.is-editing) { padding: 8px 10px; }
+.st-comment:not(.is-active):not(.is-editing) .st-avatar { width: 20px; height: 20px; font-size: 11px; }
+.st-comment:not(.is-active):not(.is-editing) .st-comment-who { display: flex; align-items: baseline; gap: 6px; }
+.st-comment:not(.is-active):not(.is-editing) .st-comment-text {
+	margin-top: 4px;
+	display: -webkit-box;
+	-webkit-line-clamp: 2;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+	max-height: none;
+}
+.st-comment:not(.is-active):not(.is-editing) .st-comment-text.is-folded::after { display: none; }
+.st-comment:not(.is-active):not(.is-editing) :is(.st-comment-thread, .st-comment-loc, .st-show-more) { display: none; }
+.st-root .st-comment:not(.is-active):not(.is-editing) .st-comment-top button.st-icon-btn { opacity: 0; }
+.st-root .st-comment:not(.is-active):not(.is-editing):hover .st-comment-top button.st-icon-btn,
+.st-root .st-comment:not(.is-active):not(.is-editing) .st-comment-top button.st-icon-btn:focus-visible { opacity: 1; }
+.st-comment-count { margin-top: 4px; font-size: 11px; color: var(--st-sheet-muted); }
+.st-comment.is-active .st-comment-count,
+.st-comment.is-editing .st-comment-count { display: none; }
+.st-comment.is-active :is(.st-comment-thread, .st-reply-box, .st-comment-loc) { animation: st-comment-open 160ms var(--st-ease); }
+@keyframes st-comment-open { from { opacity: 0; } }
+.st-still .st-comment { transition: none; }
+.st-still .st-comment.is-active :is(.st-comment-thread, .st-reply-box, .st-comment-loc) { animation: none; }
+
 .st-comment-marker {
 	position: absolute;
 	left: 2px;
@@ -836,7 +858,8 @@
 	.st-root .st-drop-indicator,
 	.st-root .st-format-bar.is-visible,
 	.st-root .st-block:focus-within > .st-free-bar,
-	.st-root .st-save-state[data-state]::before { animation: none; }
+	.st-root .st-save-state[data-state]::before,
+	.st-root .st-comment.is-active :is(.st-comment-thread, .st-reply-box, .st-comment-loc) { animation: none; }
 	.st-root .st-chip:hover,
 	.st-root .st-card.is-clickable:hover,
 	.st-root .st-comment-marker:hover,
@@ -877,17 +900,7 @@
 /* dropping onto a collapsed page, panel or palette section */
 .st-drop-target { outline: 2px dashed var(--interactive-accent); outline-offset: 2px; border-radius: 3px; }
 
-/* dark paper: the comment pane is a black column joined to the page, as in Word */
-.st-root.st-paper-dark .st-canvas,
-.theme-dark .st-root.st-paper-auto .st-canvas { gap: 0; }
-.st-root.st-paper-dark .st-margin,
-.theme-dark .st-root.st-paper-auto .st-margin {
-	padding: 0 12px 12px 18px;
-	border-left: 1px solid var(--st-sheet-rule);
-	box-shadow: 0 0 0 1px var(--st-sheet-edge);
-}
-.st-root.st-paper-dark .st-margin.is-collapsed,
-.theme-dark .st-root.st-paper-auto .st-margin.is-collapsed { padding: 0 4px; }
+/* dark paper: no column behind the comments, only the cards beside the page */
 .st-root.st-paper-dark .st-margin-head,
 .theme-dark .st-root.st-paper-auto .st-margin-head { color: var(--st-sheet-muted); padding-top: 8px; }
 
