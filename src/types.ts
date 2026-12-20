@@ -121,7 +121,18 @@ export interface Panel extends ItemMeta {
 
 export interface Page extends ItemMeta {
 	collapsed: boolean;
+	/** A page without a number or panel labels (foreword, afterword, notes); later pages are numbered as if it weren't there. */
+	blank?: boolean;
+	/** A double-page spread: one page in the script, two printed page numbers (PAGES FOUR–FIVE). */
+	spread?: boolean;
 	panels: Panel[];
+}
+
+/** A page layout saved from the script, added from the palette's Page types. */
+export interface PageTemplate {
+	id: string;
+	name: string;
+	page: Page;
 }
 
 export interface ComicDoc {
@@ -159,6 +170,16 @@ export interface ComicProject {
 	exportFolder: string | null;
 	/** Issue files (vault paths) in reading order: issue N is issues[N - 1]. A file belongs to at most one project. */
 	issues: string[];
+	/** Named dividers in the issue list (Act I, Act II…); `before` is the index of the issue each one sits above. */
+	dividers?: ProjectDivider[];
+	/** The character bible: a Markdown note in the vault, made when first needed. */
+	bible?: string;
+}
+
+export interface ProjectDivider {
+	id: string;
+	name: string;
+	before: number;
 }
 
 export type PaperMode = "auto" | "light" | "dark";
@@ -185,6 +206,14 @@ export interface StorytellerSettings {
 	fontSize: number;
 	/** Paper colours: follow Obsidian's theme, or always light / always dark. */
 	paperMode: PaperMode;
+	/** Size of the paper on screen, 1 = 100%. Doesn't change the export. */
+	zoom: number;
+	/** Saved page layouts, shown under Page types in the palette. */
+	pageTemplates: PageTemplate[];
+	/** Panels on the last "n-panel page" made. */
+	lastPanelCount: number;
+	/** Ask what to do before deleting a block with a character's name on it. */
+	askBeforeSpeakerDelete: boolean;
 	animations: boolean;
 	pageNumberStyle: PageNumberStyle;
 	balloonScope: BalloonScope;

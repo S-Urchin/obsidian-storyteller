@@ -1,6 +1,6 @@
-import { findType, wordCount } from "./doc";
+import { findType, pageSpan, wordCount } from "./doc";
 import { plainText } from "./format";
-import { ComicDoc, ComicProject, StorytellerSettings } from "./types";
+import { ComicDoc, ComicProject, ProjectDivider, StorytellerSettings } from "./types";
 
 /*
  * Projects: an ordered index of issues per series. Pure functions over the settings data,
@@ -24,17 +24,60 @@ export function isInside(path: string, folder: string): boolean {
 export function addIssue(projects: ComicProject[], project: ComicProject, path: string, at = project.issues.length): ComicProject | null {
 	const owner = projectOf(projects, path);
 	if (owner) return owner;
-	project.issues.splice(Math.max(0, Math.min(at, project.issues.length)), 0, path);
+	const i = Math.max(0, Math.min(at, project.issues.length));
+	project.issues.splice(i, 0, path);
+	// Dividers below the new issue move down with the issues they sit above.
+	for (const d of project.dividers ?? []) if (d.before > i) d.before++;
 	return null;
 }
 
-/** Moves issue `from` to position `to` (0-based), shifting the issues in between. */
-export function moveIssue(project: ComicProject, from: number, to: number): void {
+/** Takes issue `i` out of the index; dividers keep sitting above the same issues. */
+export function removeIssue(project: ComicProject, i: number): void {
+	if (i < 0 || i >= project.issues.length) return;
+	project.issues.splice(i, 1);
+	for (const d of project.dividers ?? []) if (d.before > i) d.before--;
+}
+
+/** Adds a named divider (Act I…) above issue `before` (the end of the list if past it). */
+export function addDivider(project: ComicProject, name: string, before: number, id: string): ProjectDivider {
+	const d: ProjectDivider = { id, name, before: Math.max(0, Math.min(before, project.issues.length)) };
+	(project.dividers ??= []).push(d);
+	return d;
+}
+
+/** Dividers in list order, positions clamped to the list (a file removed outside Obsidian can leave one past the end). */
+export function dividersAt(project: ComicProject): ProjectDivider[] {
+	const n = project.issues.length;
+	return (project.dividers ?? []).map((d, k) => ({ d, k })).sort((a, b) => Math.min(a.d.before, n) - Math.min(b.d.before, n) || a.k - b.k).map(({ d }) => d);
+}
+
+/**
+ * Moves issue `from` to position `to` (0-based), shifting the issues in between. Dividers stay
+ * with the issues they sit above; with `aboveDividers` the issue lands above a divider at `to`
+ * (the end of the act before it) rather than below it.
+ */
+export function moveIssue(project: ComicProject, from: number, to: number, aboveDividers = false): void {
 	const n = project.issues.length;
 	if (from < 0 || from >= n) return;
 	const target = Math.max(0, Math.min(to, n - 1));
-	if (target === from) return;
-	project.issues.splice(target, 0, project.issues.splice(from, 1)[0]);
+	const dividers = project.dividers ?? [];
+	if (target === from && !(aboveDividers && dividers.some((d) => d.before === target))) return;
+	const [path] = project.issues.splice(from, 1);
+	for (const d of dividers) if (d.before > from) d.before--;
+	project.issues.splice(target, 0, path);
+	for (const d of dividers) if (d.before > target || (aboveDividers && d.before === target)) d.before++;
+}
+
+/** Move up (-1) or down (1) one step; next to a divider, the step crosses the divider into the next act. */
+export function stepIssue(project: ComicProject, i: number, dir: 1 | -1): void {
+	const crossing = (project.dividers ?? []).filter((d) => d.before === (dir < 0 ? i : i + 1));
+	if (crossing.length && i + dir >= -1 && i + dir <= project.issues.length) {
+		const d = crossing[dir < 0 ? crossing.length - 1 : 0];
+		d.before += dir < 0 ? 1 : -1;
+		return;
+	}
+	// Down one step means "just after the next issue", so a divider below that issue stays below this one.
+	moveIssue(project, i, i + dir, dir > 0);
 }
 
 /** Follows a renamed or moved file or folder. Returns true if anything changed. */
@@ -62,10 +105,12 @@ export function renamePath(projects: ComicProject[], oldPath: string, newPath: s
 export function removePath(projects: ComicProject[], path: string): boolean {
 	let changed = false;
 	for (const project of projects) {
-		const issues = project.issues.filter((p) => p !== path && !p.startsWith(path + "/"));
-		if (issues.length !== project.issues.length) {
-			project.issues = issues;
-			changed = true;
+		for (let i = project.issues.length - 1; i >= 0; i--) {
+			const p = project.issues[i];
+			if (p === path || p.startsWith(path + "/")) {
+				removeIssue(project, i);
+				changed = true;
+			}
 		}
 	}
 	return changed;
@@ -120,7 +165,7 @@ export function issueStats(doc: ComicDoc, settings: StorytellerSettings): IssueS
 		s.openComments += m.notes.filter((n) => !n.resolved).length;
 	};
 	for (const page of doc.pages) {
-		s.pages++;
+		s.pages += pageSpan(page);
 		meta(page);
 		for (const panel of page.panels) {
 			s.panels++;

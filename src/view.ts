@@ -12,10 +12,17 @@ import {
 	isLocked,
 	newBlock,
 	newDoc,
+	newBlankPage,
 	newPage,
+	newPanelsPage,
+	pageFromTemplate,
+	templateFromPage,
 	newPanel,
 	normalizeDoc,
-	pageLabel,
+	pageHeading,
+	pageName,
+	pageNumberText,
+	printedPageCount,
 	panelLabel,
 	panelLetteringWords,
 	presetFromBlock,
@@ -24,10 +31,14 @@ import {
 	wordCount,
 } from "./doc";
 import { MAX_PALETTE, MIN_PALETTE, VIEW_TYPE_COMIC, WIDE_PALETTE } from "./defaults";
-import { BlockTypeModal, chooseVaultImage, ConfirmModal, HelpModal, HelpTab, ImageViewModal, PageChoice, PagePickerModal, PromptModal } from "./modals";
+import { BlockTypeModal, chooseVaultImage, ConfirmModal, HelpModal, HelpTab, ImageViewModal, PageChoice, PagePickerModal, PromptModal, SpeakerLineChoice, SpeakerLineModal } from "./modals";
 import { docHasImages, fileName, imageType, pathMatches, renameDocImages } from "./images";
 import { cutSegments, parseInline, rawToPlain, toRich } from "./format";
 import { CommentSpan, RichEditor, StyleKey } from "./rich-editor";
+import { characterStats, renameSpeaker, speakerKey } from "./characters";
+import { FindOptions, findMatches, Match, rawRange, replaceInBlock } from "./find";
+import { CharactersModal } from "./characters-modal";
+import { projectOf } from "./projects";
 import { LinkSuggest, renderLinked } from "./links";
 import { exportFolderLabel, isSystemPath, shortPath } from "./locations";
 import { animateRender, capturePositions, motionAllowed, playOnce } from "./motion";
@@ -36,7 +47,8 @@ import { Block, BlockImage, BlockPreset, BlockType, ComicDoc, FreeFormat, Highli
 
 type DragPayload =
 	| { kind: "page" | "panel" | "block"; id: string }
-	| { kind: "new-page" }
+	/** `template`: "blank", "panels" (asks how many), "panels:N", or a saved template's id; none for a default page. */
+	| { kind: "new-page"; template?: string }
 	| { kind: "new-panel" }
 	| { kind: "new-block"; typeId: string }
 	| { kind: "preset"; presetId: string };
@@ -52,6 +64,8 @@ const ACCEPTS: Record<ZoneKind, DragPayload["kind"][]> = {
 type SideTab = "pinned" | "revisions";
 
 const MAX_UNDO = 200;
+/** Zoom levels for the paper on screen. */
+const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 /** Private drag type: text fields ignore it, so a drop can never insert text into them. */
 const DRAG_MIME = "application/x-storyteller";
 /** Clipboard type for formatted text copied between blocks. */
@@ -69,7 +83,12 @@ const VIEW_KEYS: [Modifier[], string][] = [
 	[["Mod", "Shift"], "h"],
 	[["Mod", "Alt"], "m"],
 	[["Mod"], "e"],
+	[["Mod"], "f"],
+	[["Mod"], "h"],
 ];
+
+/** The CSS Custom Highlight API, where the browser has it (find matches are painted with it). */
+type HighlightWindow = Window & { Highlight?: new (...ranges: Range[]) => object; CSS: { highlights?: Map<string, object> } };
 /** Distance from the top/bottom edge of the script at which dragging scrolls it. */
 const SCROLL_EDGE = 70;
 
@@ -137,6 +156,21 @@ export class ComicView extends TextFileView {
 	// Status feedback.
 	private saveState: "saved" | "dirty" | "saving" = "saved";
 	private saveEl: HTMLElement | null = null;
+	private zoomLabel: HTMLElement | null = null;
+	/** When Ctrl+scroll last zoomed; a trackpad pinch sends many small wheel events. */
+	private lastWheelZoom = 0;
+	/** Names from the project's character bible, offered when typing a speaker. */
+	private bibleNames: string[] = [];
+	// Find and replace (Ctrl+F / Ctrl+H): the bar is kept between redraws so its fields keep their text.
+	private findEl: HTMLElement | null = null;
+	private findInput: HTMLInputElement | null = null;
+	private replaceInput: HTMLInputElement | null = null;
+	private findCountEl: HTMLElement | null = null;
+	private findScopeEl: HTMLSelectElement | null = null;
+	private findOpts: FindOptions = { matchCase: false, wholeWord: false, scope: "all" };
+	private findHits: Match[] = [];
+	private findIndex = -1;
+	private findTimer: number | null = null;
 	private undoBtn: HTMLButtonElement | null = null;
 	private redoBtn: HTMLButtonElement | null = null;
 
@@ -270,6 +304,49 @@ export class ComicView extends TextFileView {
 			this.activeNote = null;
 		}
 		this.renderAll();
+		void this.loadBibleNames();
+	}
+
+	/** The project this script is an issue of, if any. */
+	private project() {
+		return this.file ? projectOf(this.plugin.settings.projects, this.file.path) : null;
+	}
+
+	private async loadBibleNames() {
+		const project = this.project();
+		const names = project ? (await this.plugin.readBible(project)).map((e) => e.name) : [];
+		if (names.join("\n") === this.bibleNames.join("\n")) return;
+		this.bibleNames = names;
+		this.refreshSpeakers();
+	}
+
+	/** Everyone who speaks in this issue, with the project's bible: go to their lines or rename them. */
+	showCharacters() {
+		const project = this.project();
+		new CharactersModal(this.app, {
+			stats: () => characterStats(this.doc, this.plugin.settings),
+			bible: async () => (project ? this.plugin.readBible(project) : null),
+			projectName: project?.name ?? null,
+			jump: (id) => {
+				if (this.readMode) this.setReadMode(false, id);
+				else this.jumpTo(id);
+			},
+			rename: (from, to) => {
+				let n = 0;
+				if (this.readMode || this.loadError !== null) return 0;
+				this.mutate(() => (n = renameSpeaker(this.doc, this.plugin.settings, from, to)));
+				this.refreshSpeakers();
+				return n;
+			},
+			openBible: async (name) => {
+				if (project) await this.plugin.openBible(project, name);
+			},
+			addToBible: async (names) => {
+				if (!project) return;
+				await this.plugin.addToBible(project, names);
+				await this.loadBibleNames();
+			},
+		}).open();
 	}
 
 	/** Scripts from v1 had "Note to artist" blocks; those are now comments on their panel. */
@@ -316,6 +393,12 @@ export class ComicView extends TextFileView {
 		this.registerEvent(this.app.vault.on("create", refreshImages));
 		this.registerEvent(this.app.vault.on("delete", refreshImages));
 		this.registerEvent(this.app.vault.on("modify", refreshImages));
+		// The project's character bible changed: refresh the speaker suggestions.
+		this.registerEvent(
+			this.app.vault.on("modify", (file) => {
+				if (file.path === this.project()?.bible) void this.loadBibleNames();
+			})
+		);
 		// Over the toolbar or other dead areas: hide the insertion line so it never promises a drop that won't happen.
 		this.contentEl.addEventListener("dragover", (e) => {
 			if (this.drag && !(e.target as HTMLElement).closest(".st-script, .st-palette, .st-nav")) this.clearDropHint();
@@ -474,20 +557,21 @@ export class ComicView extends TextFileView {
 			const st = status.get(page.id) ?? { revision: false, notes: 0, pinned: false };
 			const snippet = this.pageSnippet(page);
 			const n = page.panels.length;
-			const summary = `${pageLabel(i, s.pageNumberStyle)} · ${n} panel${n === 1 ? "" : "s"}` + (st.revision ? " · needs revision" : "") + (st.notes ? ` · ${st.notes} comment${st.notes === 1 ? "" : "s"}` : "");
+			const summary = `${pageHeading(this.doc, i, s.pageNumberStyle)} · ${n} panel${n === 1 ? "" : "s"}` + (st.revision ? " · needs revision" : "") + (st.notes ? ` · ${st.notes} comment${st.notes === 1 ? "" : "s"}` : "");
 			const item = list.createDiv({
 				cls: "st-nav-item",
 				attr: { "data-page": page.id, "data-drag-item": "", role: "button", tabindex: "0", "aria-label": summary + (snippet ? ` — ${snippet}` : "") },
 			});
 			if (collapsed) item.setAttr("data-tooltip-position", "right");
-			const num = item.createDiv({ cls: "st-nav-num", text: String(i + 1) });
+			const num = item.createDiv({ cls: "st-nav-num", text: pageNumberText(this.doc, i) ?? "\u2013" });
+			num.toggleClass("is-blank", !!page.blank);
 			num.toggleClass("has-revision", st.revision);
 			num.toggleClass("has-notes", st.notes > 0);
 
 			if (!collapsed) {
 				const detail = item.createDiv("st-nav-detail");
 				const label = detail.createDiv("st-nav-label");
-				label.createSpan({ text: `Page ${i + 1}` });
+				label.createSpan({ text: pageName(this.doc, i) });
 				label.createSpan({ cls: "st-nav-meta", text: `${n} panel${n === 1 ? "" : "s"}` });
 				if (st.pinned || page.locked) {
 					const flags = label.createSpan("st-nav-flags");
@@ -554,7 +638,7 @@ export class ComicView extends TextFileView {
 		if (pages[from].locked) return new Notice("This page is locked. Unlock it to move it.");
 		const choices: PageChoice[] = pages.map((p, j) => ({
 			index: j,
-			label: `Page ${j + 1}`,
+			label: pageName(this.doc, j),
 			detail: this.pageSnippet(p) || `${p.panels.length} panel${p.panels.length === 1 ? "" : "s"}, no description yet`,
 			disabled: j === from ? "this page" : action === "swap" && p.locked ? "locked" : undefined,
 		}));
@@ -665,7 +749,7 @@ export class ComicView extends TextFileView {
 		this.navRefreshTimer = window.setTimeout(() => {
 			this.navRefreshTimer = null;
 			// Don't rebuild under the user's fingers while they type in the go-to box.
-			if (this.navEl && !this.navEl.contains(document.activeElement)) this.renderNav();
+			if (this.navEl && !this.navEl.contains(this.navEl.ownerDocument.activeElement)) this.renderNav();
 		}, 700);
 	}
 
@@ -758,15 +842,20 @@ export class ComicView extends TextFileView {
 		this.doc.pages.forEach((page, pi) => {
 			if (pi > 0 && s.exportPageBreaks) sheet = canvas.createDiv("st-sheet st-read-sheet");
 			const pageEl = sheet.createDiv({ cls: "st-r-page", attr: { "data-id": page.id } });
-			pageEl.createDiv({ cls: "st-r-p st-b", text: pageLabel(pi, s.pageNumberStyle) });
+			// A blank page (foreword, notes) has no heading and no panel labels.
+			if (!page.blank) pageEl.createDiv({ cls: "st-r-p st-b", text: pageHeading(this.doc, pi, s.pageNumberStyle) });
 
 			page.panels.forEach((panel, ni) => {
 				const panelEl = pageEl.createDiv({ cls: "st-r-panel", attr: { "data-id": panel.id } });
 				const blocks = [...panel.blocks];
 				const first = blocks[0] && findType(s, blocks[0].typeId).style === "description" ? blocks.shift()! : null;
-				const line = panelEl.createDiv({ cls: "st-r-p", attr: first ? { "data-id": first.id } : {} });
-				line.createSpan({ cls: "st-b", text: panelLabel(ni) + "  " });
-				if (first) this.readInline(line, first.text);
+				if (!page.blank) {
+					const line = panelEl.createDiv({ cls: "st-r-p", attr: first ? { "data-id": first.id } : {} });
+					line.createSpan({ cls: "st-b", text: panelLabel(ni) + "  " });
+					if (first) this.readInline(line, first.text);
+				} else if (first?.text.trim()) {
+					this.readInline(panelEl.createDiv({ cls: "st-r-p", attr: { "data-id": first.id } }), first.text);
+				}
 
 				for (const b of blocks) {
 					const type = findType(s, b.typeId);
@@ -794,7 +883,7 @@ export class ComicView extends TextFileView {
 		// Direct manipulation: double-click what you want to change.
 		canvas.addEventListener("dblclick", (e) => {
 			const el = (e.target as HTMLElement).closest<HTMLElement>("[data-id]");
-			window.getSelection()?.removeAllRanges();
+			canvas.ownerDocument.getSelection()?.removeAllRanges();
 			this.setReadMode(false, el?.dataset.id);
 		});
 	}
@@ -862,7 +951,10 @@ export class ComicView extends TextFileView {
 		const anchor = this.readMode ? null : this.topVisibleItem();
 		// Rebuilding removes the focused field; keep keyboard focus in this view so
 		// shortcuts (Ctrl+Z, Ctrl+E, ?) keep working without an extra click.
-		const hadFocus = root.contains(document.activeElement);
+		const hadFocus = root.contains(root.ownerDocument.activeElement);
+		const findOpen = !!this.findEl?.isConnected;
+		// A field of the find bar had focus (replacing redraws the script): give it back.
+		const findFocus = this.findEl?.contains(root.ownerDocument.activeElement) ? (root.ownerDocument.activeElement as HTMLElement) : null;
 		this.destroyEditors();
 		root.empty();
 		this.panelCountEls.clear();
@@ -883,6 +975,7 @@ export class ComicView extends TextFileView {
 		const reading = this.readMode;
 		root.toggleClass("is-reading", reading);
 		this.renderToolbar(root.createDiv("st-toolbar"));
+		if (this.findEl && findOpen && !reading) root.appendChild(this.findEl);
 		const body = root.createDiv("st-body");
 		body.toggleClass("st-no-palette", reading || !this.paletteOpen);
 		body.toggleClass("st-no-side", reading || !this.sideOpen);
@@ -895,6 +988,17 @@ export class ComicView extends TextFileView {
 		this.scriptEl = body.createDiv("st-script");
 		this.wireScriptDrop(this.scriptEl);
 		this.wireFieldKeys(this.scriptEl);
+		this.scriptEl.addEventListener(
+			"wheel",
+			(e) => {
+				if (!(e.ctrlKey || e.metaKey) || !e.deltaY) return;
+				e.preventDefault();
+				if (e.timeStamp - this.lastWheelZoom < 150) return;
+				this.lastWheelZoom = e.timeStamp;
+				this.zoomBy(e.deltaY < 0 ? 1 : -1);
+			},
+			{ passive: false }
+		);
 		this.scriptEl.addEventListener(
 			"scroll",
 			() => {
@@ -940,7 +1044,10 @@ export class ComicView extends TextFileView {
 				this.focusSelector = null;
 				this.focusCaret = null;
 			}
-			if (hadFocus && !root.contains(document.activeElement)) root.focus({ preventScroll: true });
+			if (findFocus?.isConnected) findFocus.focus({ preventScroll: true });
+			if (hadFocus && !root.contains(root.ownerDocument.activeElement)) root.focus({ preventScroll: true });
+			// Search again: the script may have changed under the matches (undo, redo, a deleted block).
+			if (this.findEl?.isConnected) this.runFind(false);
 			if (this.draftTarget) this.marginEl?.querySelector<HTMLTextAreaElement>(".st-comment-draft textarea")?.focus();
 			else if (this.editingNote) this.marginEl?.querySelector<HTMLTextAreaElement>(".st-comment.is-editing textarea")?.focus();
 		});
@@ -971,12 +1078,13 @@ export class ComicView extends TextFileView {
 		window.requestAnimationFrame(() => {
 			this.layoutMargin();
 			if (anchor) this.restoreAnchor(anchor);
+			if (this.findEl?.isConnected) this.paintFind();
 		});
 	}
 
 	private applyAppearance() {
 		const s = this.plugin.settings;
-		this.contentEl.setCssProps({ "--st-font": s.fontFamily, "--st-font-size": s.fontSize + "px" });
+		this.contentEl.setCssProps({ "--st-font": s.fontFamily, "--st-font-size": s.fontSize + "px", "--st-zoom": String(s.zoom) });
 		this.contentEl.removeClass("st-paper-auto", "st-paper-light", "st-paper-dark");
 		this.contentEl.addClass("st-paper-" + s.paperMode);
 	}
@@ -1100,7 +1208,10 @@ export class ComicView extends TextFileView {
 		}, "st-comments-toggle" + (this.marginOpen && open ? " is-active" : ""));
 		if (open && cb) cb.createSpan({ cls: "st-count", text: String(open) });
 
+		if (!this.readMode) this.iconBtn(bar, "search", "Find and replace (Ctrl+F, Ctrl+H)", () => this.openFind());
+		this.iconBtn(bar, "users", "Characters in this issue", () => this.showCharacters());
 		this.paperToggle(bar);
+		this.zoomControl(bar);
 
 		this.exportButton(bar);
 		if (!this.readMode) {
@@ -1109,6 +1220,302 @@ export class ComicView extends TextFileView {
 				this.renderAll();
 			}, this.sideOpen ? "is-active" : "");
 		}
+	}
+
+	/** − 100% +: the size of the paper on screen; the percentage resets it. */
+	private zoomControl(bar: HTMLElement) {
+		const group = bar.createDiv({ cls: "st-zoom", attr: { role: "group", "aria-label": "Zoom" } });
+		this.iconBtn(group, "zoom-out", "Zoom out (Ctrl+scroll)", () => this.zoomBy(-1));
+		this.zoomLabel = group.createEl("button", { cls: "st-zoom-level clickable-icon", text: Math.round(this.plugin.settings.zoom * 100) + "%", attr: { "aria-label": "Reset zoom to 100%" } });
+		this.zoomLabel.addEventListener("click", () => this.zoomBy(0));
+		this.iconBtn(group, "zoom-in", "Zoom in (Ctrl+scroll)", () => this.zoomBy(1));
+	}
+
+	// ---------------------------------------------------------------- find and replace
+
+	/** Ctrl+F / Ctrl+H: shows the find bar (with the replace row), searching for the selected words if any. */
+	openFind(replace = false) {
+		if (this.loadError !== null) return;
+		const ed = this.focusedEditor();
+		const selected = ed ? toRich(ed.text.slice(ed.selection.from, ed.selection.to)).text : "";
+		if (this.readMode) this.setReadMode(false);
+		const bar = (this.findEl ??= this.buildFindBar());
+		bar.toggleClass("is-replacing", replace || bar.hasClass("is-replacing"));
+		if (!bar.isConnected) this.contentEl.insertBefore(bar, this.contentEl.querySelector(".st-body"));
+		if (selected && !selected.includes("\n")) this.findInput!.value = selected;
+		this.fillFindScopes();
+		this.runFind(true);
+		const input = replace && this.findInput!.value ? this.replaceInput! : this.findInput!;
+		input.focus();
+		input.select();
+	}
+
+	closeFind() {
+		const m = this.findHits[this.findIndex];
+		this.findEl?.detach();
+		this.findHits = [];
+		this.findIndex = -1;
+		this.clearFindPaint();
+		// Back to the text, with the match selected.
+		const host = m ? this.blockTextHost(m.blockId) : null;
+		const editor = host ? this.mountText(host) : null;
+		const block = m ? findRef(this.doc, m.blockId)?.block : null;
+		if (m && editor && block) {
+			const r = rawRange(block.text, m.from, m.to);
+			editor.focus();
+			editor.select(r.from, r.to);
+			return;
+		}
+		this.contentEl.focus({ preventScroll: true });
+	}
+
+	private buildFindBar(): HTMLElement {
+		const bar = createDiv({ cls: "st-find", attr: { role: "search", "aria-label": "Find and replace" } });
+		const row = bar.createDiv("st-find-row");
+		const toggleReplace = this.iconBtn(row, "chevron-right", "Show replace (Ctrl+H)", () => {
+			bar.toggleClass("is-replacing", !bar.hasClass("is-replacing"));
+			if (bar.hasClass("is-replacing")) this.replaceInput?.focus();
+		}, "st-find-expand");
+		toggleReplace.setAttr("tabindex", "-1");
+		this.findInput = row.createEl("input", { cls: "st-find-input", attr: { type: "text", placeholder: "Find", "aria-label": "Find", spellcheck: "false" } });
+		this.findCountEl = row.createSpan({ cls: "st-find-count", attr: { "aria-live": "polite" } });
+		const opt = (label: string, text: string, key: "matchCase" | "wholeWord") => {
+			const b = row.createEl("button", { cls: "st-find-opt clickable-icon", text, attr: { "aria-label": label, "aria-pressed": String(this.findOpts[key]) } });
+			b.toggleClass("is-active", this.findOpts[key]);
+			b.addEventListener("click", () => {
+				this.findOpts[key] = !this.findOpts[key];
+				b.toggleClass("is-active", this.findOpts[key]);
+				b.setAttr("aria-pressed", String(this.findOpts[key]));
+				this.runFind(true);
+			});
+		};
+		opt("Match case", "Aa", "matchCase");
+		opt("Whole words only", "W", "wholeWord");
+		this.findScopeEl = row.createEl("select", { cls: "dropdown st-find-scope", attr: { "aria-label": "Search in" } });
+		this.findScopeEl.addEventListener("change", () => {
+			const v = this.findScopeEl!.value;
+			this.findOpts = v.startsWith("speaker:")
+				? { ...this.findOpts, scope: "speaker", speaker: v.slice(8) }
+				: { ...this.findOpts, scope: v as FindOptions["scope"], speaker: undefined };
+			this.runFind(true);
+		});
+		this.iconBtn(row, "arrow-up", "Previous match (Shift+Enter)", () => this.stepFind(-1));
+		this.iconBtn(row, "arrow-down", "Next match (Enter)", () => this.stepFind(1));
+		this.iconBtn(row, "x", "Close (Esc)", () => this.closeFind());
+
+		const rrow = bar.createDiv("st-find-row st-find-replace-row");
+		this.replaceInput = rrow.createEl("input", { cls: "st-find-input", attr: { type: "text", placeholder: "Replace with", "aria-label": "Replace with", spellcheck: "false" } });
+		const one = rrow.createEl("button", { text: "Replace" });
+		one.addEventListener("click", () => this.replaceCurrent());
+		const all = rrow.createEl("button", { text: "Replace all" });
+		all.addEventListener("click", () => this.replaceAll());
+
+		this.findInput.addEventListener("input", () => this.runFind(true));
+		const keys = (e: KeyboardEvent, onEnter: () => void) => {
+			if (e.key === "Escape") {
+				e.preventDefault();
+				e.stopPropagation();
+				this.closeFind();
+			} else if (e.key === "Enter") {
+				e.preventDefault();
+				e.stopPropagation();
+				onEnter();
+			}
+		};
+		this.findInput.addEventListener("keydown", (e) => keys(e, () => this.stepFind(e.shiftKey ? -1 : 1)));
+		this.replaceInput.addEventListener("keydown", (e) => keys(e, () => ((e.ctrlKey || e.metaKey) && e.altKey ? this.replaceAll() : this.replaceCurrent())));
+		return bar;
+	}
+
+	/** Search in: everything, lettering, descriptions, or one character's lines. */
+	private fillFindScopes() {
+		const sel = this.findScopeEl;
+		if (!sel) return;
+		const current = this.findOpts.scope === "speaker" ? "speaker:" + (this.findOpts.speaker ?? "") : this.findOpts.scope;
+		sel.empty();
+		const add = (value: string, text: string) => sel.createEl("option", { value, text });
+		add("all", "All text");
+		add("lettering", "Lettering only");
+		add("description", "Descriptions & freestyle");
+		for (const c of characterStats(this.doc, this.plugin.settings)) add("speaker:" + c.name, `${c.name}'s lines`);
+		sel.value = current;
+		if (sel.value !== current) {
+			sel.value = "all";
+			this.findOpts = { ...this.findOpts, scope: "all", speaker: undefined };
+		}
+	}
+
+	private queueFind() {
+		if (this.findTimer !== null) window.clearTimeout(this.findTimer);
+		this.findTimer = window.setTimeout(() => {
+			this.findTimer = null;
+			if (this.findEl?.isConnected) this.runFind(false);
+		}, 250);
+	}
+
+	/** Searches again; `reveal` goes to the current match. The current match stays the one at or after where it was. */
+	private runFind(reveal: boolean) {
+		const prev = this.findHits[this.findIndex];
+		this.findHits = findMatches(this.doc, this.plugin.settings, this.findInput?.value ?? "", this.findOpts);
+		if (!this.findHits.length) this.findIndex = -1;
+		else if (prev) {
+			const order = new Map<string, number>();
+			let k = 0;
+			for (const ref of walk(this.doc)) if (ref.kind === "block") order.set(ref.item.id, k++);
+			const key = (m: Match) => (order.get(m.blockId) ?? 0) * 1e6 + m.from;
+			const at = this.findHits.findIndex((m) => key(m) >= key(prev));
+			this.findIndex = at < 0 ? 0 : at;
+		} else this.findIndex = 0;
+		this.updateFindCount();
+		if (reveal && this.findIndex >= 0) this.revealMatch();
+		else this.paintFind();
+	}
+
+	private stepFind(dir: 1 | -1) {
+		if (!this.findHits.length) return;
+		this.findIndex = (this.findIndex + dir + this.findHits.length) % this.findHits.length;
+		this.updateFindCount();
+		this.revealMatch();
+	}
+
+	private updateFindCount() {
+		const q = this.findInput?.value ?? "";
+		this.findCountEl?.setText(!q ? "" : this.findHits.length ? `${this.findIndex + 1} of ${this.findHits.length}` : "No results");
+		this.findEl?.toggleClass("has-no-results", !!q && !this.findHits.length);
+	}
+
+	/** Scrolls the current match into view (opening collapsed pages and panels) and paints the matches. */
+	private revealMatch() {
+		const m = this.findHits[this.findIndex];
+		if (!m) return this.paintFind();
+		const ref = findRef(this.doc, m.blockId);
+		if (ref && (ref.page.collapsed || ref.panel?.collapsed)) {
+			ref.page.collapsed = false;
+			if (ref.panel) ref.panel.collapsed = false;
+			this.requestSave();
+			this.renderAll(); // paints once it's drawn
+			window.requestAnimationFrame(() => window.requestAnimationFrame(() => this.scrollToMatch()));
+			return;
+		}
+		this.paintFind();
+		this.scrollToMatch();
+	}
+
+	private scrollToMatch() {
+		const m = this.findHits[this.findIndex];
+		const range = m ? this.matchRange(m) : null;
+		if (!range || !this.scriptEl) return;
+		const r = range.getBoundingClientRect();
+		const view = this.scriptEl.getBoundingClientRect();
+		if (r.top < view.top + 40 || r.bottom > view.bottom - 40) this.scriptEl.scrollTop += r.top - view.top - view.height / 3;
+	}
+
+	/** The element holding a block's text: its editor, or its drawn text. */
+	private blockTextHost(blockId: string): HTMLElement | null {
+		const el = this.scriptEl?.querySelector<HTMLElement>(`.st-sheet [data-id="${blockId}"]`);
+		return el?.querySelector<HTMLElement>(".st-text-static, .cm-editor.st-text") ?? null;
+	}
+
+	private matchRange(m: Match): Range | null {
+		const host = this.blockTextHost(m.blockId);
+		if (!host) return null;
+		const editor = this.editorOf.get(host);
+		if (editor) {
+			const r = rawRange(editor.text, m.from, m.to);
+			return editor.domRange(r.from, r.to);
+		}
+		// Drawn text: its text nodes are the plain text, in order.
+		const doc = host.ownerDocument;
+		const walker = doc.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+		const range = doc.createRange();
+		let seen = 0;
+		let started = false;
+		for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+			if (node.parentElement?.hasClass("st-placeholder")) return null;
+			const len = node.textContent?.length ?? 0;
+			if (!started && m.from < seen + len) {
+				range.setStart(node, m.from - seen);
+				started = true;
+			}
+			if (started && m.to <= seen + len) {
+				range.setEnd(node, m.to - seen);
+				return range;
+			}
+			seen += len;
+		}
+		return null;
+	}
+
+	/** Paints every drawn match, and the current one brighter (where the browser supports it). */
+	private paintFind() {
+		const win = this.contentEl.win as HighlightWindow;
+		const registry = win.CSS.highlights;
+		if (!registry || !win.Highlight) return;
+		const others: Range[] = [];
+		const current: Range[] = [];
+		this.findHits.forEach((m, i) => {
+			const r = this.matchRange(m);
+			if (r) (i === this.findIndex ? current : others).push(r);
+		});
+		registry.set("st-find", new win.Highlight(...others));
+		registry.set("st-find-current", new win.Highlight(...current));
+	}
+
+	private clearFindPaint() {
+		const registry = (this.contentEl.win as HighlightWindow).CSS.highlights;
+		registry?.delete("st-find");
+		registry?.delete("st-find-current");
+	}
+
+	/** Runs a search that's still waiting on typing, so replacing never uses offsets from before the edit. */
+	private flushFind() {
+		if (this.findTimer === null) return;
+		window.clearTimeout(this.findTimer);
+		this.findTimer = null;
+		this.runFind(false);
+	}
+
+	private replaceCurrent() {
+		this.flushFind();
+		const m = this.findHits[this.findIndex];
+		if (!m) return;
+		const ref = findRef(this.doc, m.blockId);
+		if (!ref?.block) return;
+		if (isLocked(ref)) return void new Notice("That block is locked. Unlock it to replace its text.");
+		const replacement = this.replaceInput?.value ?? "";
+		this.mutate(() => replaceInBlock(ref.block!, [{ from: m.from, to: m.to }], replacement));
+		// Carry on from just after the new words.
+		this.findHits[this.findIndex] = { ...m, from: m.from + replacement.length, to: m.from + replacement.length };
+		this.runFind(true);
+	}
+
+	private replaceAll() {
+		this.flushFind();
+		if (!this.findHits.length) return;
+		const replacement = this.replaceInput?.value ?? "";
+		const byBlock = new Map<string, Match[]>();
+		for (const m of this.findHits) byBlock.set(m.blockId, [...(byBlock.get(m.blockId) ?? []), m]);
+		const editable = [...byBlock.keys()].filter((id) => {
+			const ref = findRef(this.doc, id);
+			return !!ref?.block && !isLocked(ref);
+		});
+		if (!editable.length) return void new Notice("Every match is in a locked block. Unlock them to replace.");
+		let done = 0;
+		let skipped = 0;
+		this.mutate(() => {
+			for (const [id, hits] of byBlock) {
+				const ref = findRef(this.doc, id);
+				if (!ref?.block) continue;
+				if (isLocked(ref)) {
+					skipped += hits.length;
+					continue;
+				}
+				if (replaceInBlock(ref.block, hits, replacement)) done += hits.length;
+			}
+		});
+		new Notice(`Replaced ${done} match${done === 1 ? "" : "es"}.` + (skipped ? ` Left ${skipped} in locked blocks.` : "") + " Ctrl+Z undoes it.");
+		this.findIndex = -1;
+		this.runFind(false);
 	}
 
 	/** Is the paper currently dark (explicitly, or via Auto + Obsidian's dark theme)? */
@@ -1172,7 +1579,7 @@ export class ComicView extends TextFileView {
 			if (ref.kind === "block") words += wordCount((ref.item as Block).text);
 			if (ref.item.revision) revisions++;
 		}
-		const p = this.doc.pages.length;
+		const p = printedPageCount(this.doc);
 		this.statsEl.setText(
 			`${p} page${p === 1 ? "" : "s"} · ${panels} panel${panels === 1 ? "" : "s"} · ${words} words` +
 				(revisions ? ` · ${revisions} to revise` : "")
@@ -1194,8 +1601,35 @@ export class ComicView extends TextFileView {
 
 		el.createDiv({ cls: "st-palette-heading", text: "Structure" });
 		const structure = el.createDiv("st-pal-items");
-		this.paletteChip(structure, "Page", "var(--text-normal)", { kind: "new-page" }, () => this.addPage(), "file");
 		this.paletteChip(structure, "Panel", "var(--text-normal)", { kind: "new-panel" }, () => this.addPanelToActivePage(), "square");
+		structure.createDiv({ cls: "st-pal-divider", text: "Page types" });
+		this.paletteChip(structure, "Default page", "var(--text-normal)", { kind: "new-page" }, () => this.addPage(), "file");
+		this.paletteChip(structure, "Blank page", "var(--text-muted)", { kind: "new-page", template: "blank" }, () => this.addBlankPage(this.doc.pages.length), "file-text");
+		this.paletteChip(structure, "n-Panel page", "var(--text-normal)", { kind: "new-page", template: "panels" }, () => this.insertTemplatePage("panels", this.doc.pages.length), "layout-grid");
+		for (const t of settings.pageTemplates) {
+			const chip = this.paletteChip(structure, t.name, "var(--interactive-accent)", { kind: "new-page", template: t.id }, () => this.insertTemplatePage(t.id, this.doc.pages.length), "layout-template");
+			chip.addEventListener("contextmenu", (e) => {
+				e.preventDefault();
+				const menu = new Menu();
+				menu.addItem((i) =>
+					i.setTitle("Rename template").setIcon("pencil").onClick(() =>
+						new PromptModal(this.app, "Rename page template", t.name, (name) => {
+							t.name = name;
+							this.savePalette("palette");
+						}).open()
+					)
+				);
+				menu.addItem((i) =>
+					i.setTitle("Delete template").setIcon("trash").onClick(() => {
+						settings.pageTemplates = settings.pageTemplates.filter((x) => x.id !== t.id);
+						this.savePalette("palette");
+						new Notice(`Deleted the “${t.name}” template. Pages made from it stay as they are.`);
+					})
+				);
+				menu.showAtMouseEvent(e);
+			});
+		}
+		if (!settings.pageTemplates.length) structure.createDiv({ cls: "st-palette-hint st-pal-tip", text: "Save any page as a template from its ⋯ menu." });
 
 		settings.paletteSections.forEach((sec, i) => this.renderPaletteSection(el, sec, i));
 
@@ -1727,10 +2161,12 @@ export class ComicView extends TextFileView {
 		const head = el.createDiv("st-line st-page-head");
 		const gutter = head.createDiv("st-gutter");
 		this.dragHandle(gutter, el, ref, locked);
-		const label = head.createSpan({ cls: "st-label", text: pageLabel(pi, this.plugin.settings.pageNumberStyle) });
+		const label = head.createSpan({ cls: "st-label", text: pageHeading(this.doc, pi, this.plugin.settings.pageNumberStyle) });
 		this.collapseToggle(gutter, label, page);
 		const n = page.panels.length;
-		head.createSpan({ cls: "st-meta", text: `${n} panel${n === 1 ? "" : "s"}` });
+		el.toggleClass("is-blank", !!page.blank);
+		el.toggleClass("is-spread", !!page.spread && !page.blank);
+		head.createSpan({ cls: "st-meta", text: page.blank ? "not numbered · no panel labels" : `${page.spread ? "spread · " : ""}${n} panel${n === 1 ? "" : "s"}` });
 		this.badges(head, ref);
 		const more = this.iconBtn(head, "more-horizontal", "Page options", (e) => this.itemMenu(e, ref), "st-page-more");
 		more.addClass("st-hover-only");
@@ -1743,7 +2179,7 @@ export class ComicView extends TextFileView {
 
 		page.panels.forEach((panel, ni) => this.renderPanel(panelsEl, page, pi, panel, ni, balloons));
 		if (!locked) {
-			const add = el.createEl("button", { cls: "st-add-btn st-add-panel st-plus", text: "Panel" });
+			const add = el.createEl("button", { cls: "st-add-btn st-add-panel st-plus", text: page.blank ? "Section" : "Panel" });
 			add.addEventListener("click", () => this.mutate(() => page.panels.push(newPanel(this.plugin.settings))));
 		}
 	}
@@ -1764,7 +2200,7 @@ export class ComicView extends TextFileView {
 
 		// As in the template, the first description runs on after "Panel N:".
 		const first = panel.blocks[0];
-		const inline = !panel.collapsed && !!first && findType(this.plugin.settings, first.typeId).style === "description";
+		const inline = !panel.collapsed && !page.blank && !!first && findType(this.plugin.settings, first.typeId).style === "description";
 		if (!inline) {
 			const line = el.createDiv("st-line st-panel-line");
 			line.append(label, count);
@@ -1902,6 +2338,7 @@ export class ComicView extends TextFileView {
 		this.mounters.set(host, () => {
 			const editor: RichEditor = new RichEditor({
 				cls: textCls,
+				root: host.ownerDocument,
 				text: block.text,
 				placeholder: textPlaceholder,
 				readOnly: locked,
@@ -1924,10 +2361,13 @@ export class ComicView extends TextFileView {
 					this.updateStats();
 					if (block.notes.some((n) => n.range)) this.refreshCardAnchors(block);
 					this.queueLayout();
+					if (this.findEl?.isConnected) this.queueFind();
 				},
 				onSelection: () => {
 					this.updateFormatBar(editor);
-					this.activateNoteAtCaret(editor);
+					// After the editor's update has finished: bringing a comment forward repaints the
+					// editors, and an editor can't take a new change while it's still applying one.
+					queueMicrotask(() => this.activateNoteAtCaret(editor));
 				},
 				onFocus: () => (this.pendingSnapshot = JSON.stringify(this.doc)),
 				onBlur: () =>
@@ -1997,7 +2437,7 @@ export class ComicView extends TextFileView {
 		const src = file instanceof TFile && imageType(file.extension) ? this.app.vault.getResourcePath(file) : null;
 		const alt = image.alt || name;
 		const enlarge = () => {
-			if (src) new ImageViewModal(this.app, src, `${describeRef(ref, this.plugin.settings)} · ${name}`, alt, "", () => this.floatImage(block.id)).open();
+			if (src) new ImageViewModal(this.app, src, `${describeRef(ref, this.plugin.settings, this.doc)} · ${name}`, alt, "", () => this.floatImage(block.id)).open();
 		};
 
 		if (!src) {
@@ -2167,7 +2607,7 @@ export class ComicView extends TextFileView {
 		const image = ref?.block?.image;
 		if (!ref || !image) return this.closeFloat(blockId);
 		const name = fileName(image.path);
-		const label = `${describeRef(ref, this.plugin.settings)} · ${name}`;
+		const label = `${describeRef(ref, this.plugin.settings, this.doc)} · ${name}`;
 		win.querySelector(".st-float-title")?.setText(label);
 		const body = win.querySelector<HTMLElement>(".st-float-body");
 		if (!body) return;
@@ -2254,14 +2694,14 @@ export class ComicView extends TextFileView {
 		const block = this.staticBlocks.get(host);
 		if (!block) return null;
 		const plain = rawToPlain(toRich(block.text), raw);
-		const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+		const walker = host.ownerDocument.createTreeWalker(host, NodeFilter.SHOW_TEXT);
 		let node: Node | null;
 		let last: Node | null = null;
 		let seen = 0;
 		while ((node = walker.nextNode())) {
 			const len = node.textContent?.length ?? 0;
 			if (plain < seen + len) {
-				const range = document.createRange();
+				const range = host.ownerDocument.createRange();
 				range.setStart(node, plain - seen);
 				range.setEnd(node, plain - seen + 1);
 				return range.getClientRects()[0] ?? range.getBoundingClientRect();
@@ -2271,7 +2711,7 @@ export class ComicView extends TextFileView {
 		}
 		// Past the last character: the end of the text.
 		if (!last) return null;
-		const range = document.createRange();
+		const range = host.ownerDocument.createRange();
 		range.selectNodeContents(last);
 		const rects = range.getClientRects();
 		return rects[rects.length - 1] ?? null;
@@ -2279,7 +2719,12 @@ export class ComicView extends TextFileView {
 
 	/** A VIEW_KEYS key: goes to the block being edited (or switches modes); returns false when handled. */
 	private viewKey(evt: KeyboardEvent): boolean {
-		if (!this.contentEl.contains(document.activeElement)) return true;
+		if (!this.contentEl.contains(this.contentEl.ownerDocument.activeElement)) return true;
+		const k = evt.key.toLowerCase();
+		if ((k === "f" || k === "h") && !evt.shiftKey && !evt.altKey) {
+			this.openFind(k === "h");
+			return false;
+		}
 		const ed = this.focusedEditor();
 		const ctx = ed && this.editorRefs.get(ed);
 		if (ed && ctx && this.editorKeys(evt, ed, ctx.ref, ctx.type)) return false;
@@ -2843,7 +3288,9 @@ export class ComicView extends TextFileView {
 	private refreshSpeakers() {
 		if (!this.datalistEl) return;
 		this.datalistEl.empty();
-		for (const s of collectSpeakers(this.doc)) this.datalistEl.createEl("option", { attr: { value: s } });
+		const names = collectSpeakers(this.doc);
+		for (const n of this.bibleNames) if (!names.includes(n)) names.push(n);
+		for (const s of names) this.datalistEl.createEl("option", { attr: { value: s } });
 	}
 
 	// ---------------------------------------------------------------- context menu
@@ -2901,6 +3348,23 @@ export class ComicView extends TextFileView {
 			const page = ref.page;
 			if (!locked) menu.addItem((i) => i.setTitle("Add panel").setIcon("plus").onClick(() => this.mutate(() => page.panels.push(newPanel(settings)))));
 			menu.addItem((i) => i.setTitle("Insert page after").setIcon("file-plus").onClick(() => this.mutate(() => this.doc.pages.splice(ref.pageIndex + 1, 0, newPage(settings)))));
+			menu.addItem((i) => i.setTitle("Insert blank page before").setIcon("file").onClick(() => this.addBlankPage(ref.pageIndex)));
+			if (!locked) {
+				menu.addItem((i) =>
+					i
+						.setTitle("Blank page (no number, no panel labels)")
+						.setChecked(!!page.blank)
+						.onClick(() => this.mutate(() => (page.blank ? delete page.blank : (page.blank = true))))
+				);
+				menu.addItem((i) =>
+					i
+						.setTitle("Double-page spread (counts as two pages)")
+						.setChecked(!!page.spread && !page.blank)
+						.setDisabled(!!page.blank)
+						.onClick(() => this.mutate(() => (page.spread ? delete page.spread : (page.spread = true))))
+				);
+			}
+			menu.addItem((i) => i.setTitle("Save page as template…").setIcon("layout-template").onClick(() => this.saveTemplate(page)));
 			if (this.doc.pages.length > 1) {
 				menu.addItem((i) => i.setTitle("Swap with page\u2026").setIcon("arrow-left-right").onClick(() => this.pickPage(page.id, "swap")));
 				menu.addItem((i) => i.setTitle("Move to position\u2026").setIcon("move-vertical").onClick(() => this.pickPage(page.id, "move")));
@@ -2981,6 +3445,68 @@ export class ComicView extends TextFileView {
 		this.jumpTo(page.id);
 	}
 
+	/** Inserts a blank page (foreword, notes) at `index`, with the cursor in its text. */
+	addBlankPage(index: number) {
+		const page = newBlankPage(this.plugin.settings);
+		const block = page.panels[0].blocks[0];
+		if (block) this.focusAfterRender = block.id;
+		this.mutate(() => this.doc.pages.splice(Math.max(0, Math.min(index, this.doc.pages.length)), 0, page));
+		this.jumpTo(page.id);
+	}
+
+	/** A new page: default, blank, with N panels ("panels:N") or from a saved template; null if the template is gone. */
+	private pageFor(template?: string): Page | null {
+		const settings = this.plugin.settings;
+		if (!template) return newPage(settings);
+		if (template === "blank") return newBlankPage(settings);
+		if (template.startsWith("panels:")) return newPanelsPage(settings, parseInt(template.slice(7), 10) || 1);
+		const t = settings.pageTemplates.find((x) => x.id === template);
+		return t ? pageFromTemplate(t) : null;
+	}
+
+	/** Inserts a page from the palette's Page types at `index`; "panels" asks how many panels first. */
+	insertTemplatePage(template: string, index: number) {
+		const settings = this.plugin.settings;
+		if (template === "panels") {
+			new PromptModal(this.app, "Panels on the new page (1–20)", String(settings.lastPanelCount), (v) => {
+				const n = parseInt(v, 10);
+				if (!(n >= 1 && n <= 20)) return void new Notice("Type a number of panels from 1 to 20.");
+				settings.lastPanelCount = n;
+				void this.plugin.saveSettings({ from: this, scope: "none" });
+				this.insertTemplatePage("panels:" + n, index);
+			}).open();
+			return;
+		}
+		const page = this.pageFor(template);
+		if (!page) return;
+		this.mutate(() => this.doc.pages.splice(Math.max(0, Math.min(index, this.doc.pages.length)), 0, page));
+		this.jumpTo(page.id);
+	}
+
+	/** Saves a page's layout (panels, block types, speakers, text) as a template under Page types. */
+	private saveTemplate(page: Page) {
+		new PromptModal(this.app, "Save page as template", page.blank ? "Foreword page" : `${page.panels.length}-panel page`, (name) => {
+			this.plugin.settings.pageTemplates.push(templateFromPage(page, name));
+			this.savePalette("palette");
+			new Notice(`Saved “${name}” under Page types in the palette.`);
+		}).open();
+	}
+
+	/** Zooms the paper one step in (1) or out (-1), or back to 100% (0). Doesn't change the export. */
+	zoomBy(step: -1 | 0 | 1) {
+		const z = this.plugin.settings.zoom;
+		const next = step === 0 ? 1 : step > 0 ? ZOOM_STEPS.find((v) => v > z + 0.001) : [...ZOOM_STEPS].reverse().find((v) => v < z - 0.001);
+		if (next === undefined || next === z) return;
+		const anchor = this.readMode || !this.scriptEl ? null : this.topVisibleItem();
+		this.plugin.settings.zoom = next;
+		this.hideFormatBar();
+		this.applyAppearance();
+		this.zoomLabel?.setText(Math.round(next * 100) + "%");
+		if (anchor) this.restoreAnchor(anchor);
+		this.queueLayout();
+		void this.plugin.saveSettings({ from: this, scope: "none" });
+	}
+
 	setAllCollapsed(collapsed: boolean) {
 		this.mutate(() => {
 			for (const page of this.doc.pages) {
@@ -3053,8 +3579,15 @@ export class ComicView extends TextFileView {
 		});
 	}
 
-	private remove(ref: ItemRef) {
+	private remove(ref: ItemRef, asked = false) {
 		const id = ref.item.id;
+		const settings = this.plugin.settings;
+		const type = ref.block ? findType(settings, ref.block.typeId) : null;
+		if (!asked && ref.block && type && type.style === "lettering" && !type.fixedSpeaker && speakerKey(ref.block.speaker) && settings.askBeforeSpeakerDelete) {
+			const others = settings.blockTypes.filter((t) => t.id !== type.id);
+			new SpeakerLineModal(this.app, speakerKey(ref.block.speaker), others, (choice) => this.keepLine(id, choice)).open();
+			return;
+		}
 		const commit = () => {
 			const r = findRef(this.doc, id);
 			if (!r) return;
@@ -3069,6 +3602,35 @@ export class ComicView extends TextFileView {
 		if (!el || !this.motion) return commit();
 		el.addClass("st-exit");
 		window.setTimeout(commit, 140);
+	}
+
+	/** The answer to "Delete this character's line?": delete it, or keep the words another way. */
+	private keepLine(id: string, choice: SpeakerLineChoice) {
+		const ref = findRef(this.doc, id);
+		if (!ref?.block) return;
+		const settings = this.plugin.settings;
+		if (choice.kind === "delete") {
+			if (choice.dontAsk) {
+				settings.askBeforeSpeakerDelete = false;
+				void this.plugin.saveSettings({ from: this, scope: "none" });
+			}
+			return this.remove(ref, true);
+		}
+		const block = ref.block;
+		const retype = (typeId: string) => {
+			const t = findType(settings, typeId);
+			block.typeId = t.id;
+			if (t.style !== "lettering") {
+				block.speaker = "";
+				block.modifier = "";
+			} else if (t.fixedSpeaker) block.speaker = t.defaultSpeaker;
+		};
+		this.mutate(() => {
+			if (choice.kind === "rename") block.speaker = speakerKey(choice.speaker);
+			else if (choice.kind === "retype") retype(choice.typeId);
+			else retype(settings.blockTypes.find((t) => t.style === "freestyle")?.id ?? "freestyle");
+		});
+		this.refreshSpeakers();
 	}
 
 	private saveAsPreset(block: Block) {
@@ -3244,7 +3806,7 @@ export class ComicView extends TextFileView {
 		}
 		if (!note.resolved && !editing) this.replyBox(card, note);
 
-		card.createDiv({ cls: "st-comment-loc", text: describeRef(ref, this.plugin.settings) });
+		card.createDiv({ cls: "st-comment-loc", text: describeRef(ref, this.plugin.settings, this.doc) });
 		card.addEventListener("click", (e) => {
 			if ((e.target as HTMLElement).closest("button, textarea, a")) return;
 			this.setActiveNote(note.id);
@@ -3279,7 +3841,7 @@ export class ComicView extends TextFileView {
 		};
 		this.commentButtons(card, "Comment", submit, cancel, suggest);
 		this.commentKeys(input, submit, cancel);
-		card.createDiv({ cls: "st-comment-loc", text: describeRef(ref, this.plugin.settings) });
+		card.createDiv({ cls: "st-comment-loc", text: describeRef(ref, this.plugin.settings, this.doc) });
 	}
 
 	private renderReply(thread: HTMLElement, note: SideNote, reply: NoteReply) {
@@ -3685,12 +4247,15 @@ export class ComicView extends TextFileView {
 	private performDrop(kind: ZoneKind, container: Page | Panel | null, index: number, payload: DragPayload) {
 		const settings = this.plugin.settings;
 		let focusId: string | null = null;
+		// An n-panel page asks how many panels first.
+		if (payload.kind === "new-page" && payload.template === "panels") return this.insertTemplatePage("panels", index);
 
 		this.mutate(() => {
 			if (kind === "pages") {
 				const list = this.doc.pages;
 				if (payload.kind === "new-page") {
-					const page = newPage(settings);
+					const page = this.pageFor(payload.template);
+					if (!page) return;
 					list.splice(index, 0, page);
 					focusId = page.id;
 				} else if (payload.kind === "page") {
@@ -3780,7 +4345,7 @@ export class ComicView extends TextFileView {
 		for (const ref of refs) {
 			const card = body.createDiv("st-card is-clickable");
 			const top = card.createDiv("st-card-top");
-			top.createSpan({ cls: "st-card-loc", text: describeRef(ref, this.plugin.settings) });
+			top.createSpan({ cls: "st-card-loc", text: describeRef(ref, this.plugin.settings, this.doc) });
 			this.iconBtn(top, "x", flag === "pin" ? "Unpin" : "Clear revision mark", () =>
 				this.mutate(() => (flag === "pin" ? (ref.item.pinned = false) : (ref.item.revision = false)))
 			);

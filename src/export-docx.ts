@@ -16,7 +16,7 @@ import {
 	UnderlineType,
 } from "docx";
 import { cutSegments, linksToText } from "./format";
-import { balloonNumbers, findType, freeFormat, pageLabel, panelLabel } from "./doc";
+import { balloonNumbers, findType, freeFormat, pageHeading, panelLabel } from "./doc";
 import { Block, ComicDoc, HighlightColor, ItemMeta, SideNote, StorytellerSettings } from "./types";
 import { fileName, fitImage, ImageType, panelsWithImages } from "./images";
 
@@ -191,8 +191,9 @@ export async function exportDocx(doc: ComicDoc, settings: StorytellerSettings, l
 	if (doc.byline.trim()) body.push(action([run(doc.byline.trim())]));
 
 	doc.pages.forEach((page, pi) => {
+		// A blank page (foreword, notes) has no heading and no panel labels; an empty line still carries its comments and page break.
 		body.push(
-			action(decorate(page, [run(pageLabel(pi, settings.pageNumberStyle), { bold: true })]), settings.exportPageBreaks && pi > 0)
+			action(decorate(page, page.blank ? [] : [run(pageHeading(doc, pi, settings.pageNumberStyle), { bold: true })]), settings.exportPageBreaks && pi > 0)
 		);
 
 		page.panels.forEach((panel, ni) => {
@@ -200,7 +201,10 @@ export async function exportDocx(doc: ComicDoc, settings: StorytellerSettings, l
 			const label = run(panelLabel(ni) + "  ", { bold: true });
 			// The first description runs on after "Panel N:", as in the template.
 			const first = blocks[0] && findType(settings, blocks[0].typeId).style === "description" ? blocks.shift()! : null;
-			if (first) {
+			if (page.blank) {
+				if (first && (first.text.trim() || first.notes.length || first.revision)) body.push(action(decorate(panel, decorate(first, inlineRuns(first.text, {}, wordNotes(first))))));
+				else if (panel.notes.length || panel.revision) body.push(action(decorate(panel, [])));
+			} else if (first) {
 				body.push(action(decorate(panel, [label, ...decorate(first, inlineRuns(first.text, {}, wordNotes(first)))])));
 			} else {
 				body.push(action(decorate(panel, [label])));
@@ -220,7 +224,7 @@ export async function exportDocx(doc: ComicDoc, settings: StorytellerSettings, l
 	if (referenced.length) {
 		body.push(action([run("VISUAL REFERENCES", { bold: true })], true));
 		for (const { blocks, pageIndex, panelIndex } of referenced) {
-			body.push(action([run(`${pageLabel(pageIndex, settings.pageNumberStyle)}, ${panelLabel(panelIndex).replace(/:$/, "")}`, { bold: true })]));
+			body.push(action([run(doc.pages[pageIndex].blank ? pageHeading(doc, pageIndex, settings.pageNumberStyle) : `${pageHeading(doc, pageIndex, settings.pageNumberStyle)}, ${panelLabel(panelIndex).replace(/:$/, "")}`, { bold: true })]));
 			for (const block of blocks) {
 				const ref = block.image!;
 				const image = images.get(ref.path)!;

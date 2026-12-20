@@ -24,6 +24,7 @@ const TEXT = {
 	balloons: "Numbering for lettering blocks (1., 2., 3.).",
 	font: "CSS font stack for the editor. Uses Courier Final Draft or Courier Prime when installed.",
 	paper: "Auto uses dark paper when Obsidian's dark theme is on, and white paper otherwise. The toolbar's sun/moon button switches it too.",
+	askDelete: "Before deleting a line with a character's name on it, offer to change its type, make it freestyle or rename the speaker instead.",
 	animations: "Smooth movement when you add, move, collapse or delete things. Always off if your system has reduced motion turned on.",
 	name: "Shown as the author of comments, in exported files, and in the byline of new scripts.",
 	wordFont: "Font name written into the .docx. The Greg Pak template uses Courier Final Draft; Courier New is on every computer.",
@@ -140,6 +141,7 @@ export class StorytellerSettingTab extends PluginSettingTab {
 				heading: "New pages and panels",
 				items: [
 					{ name: "Panels on a new page", control: { type: "slider", key: "newPagePanels", min: 0, max: 9, step: 1 } },
+					{ name: "Ask before deleting a character's line", desc: TEXT.askDelete, aliases: ["delete", "speaker", "confirm"], control: { type: "toggle", key: "askBeforeSpeakerDelete" } },
 					{ name: "Blocks in a new panel", desc: TEXT.newPanelBlocks, render: (row) => this.newPanelBlocks(row) },
 				],
 			},
@@ -202,6 +204,7 @@ export class StorytellerSettingTab extends PluginSettingTab {
 		heading("New pages and panels");
 		row().setName("Panels on a new page").addSlider((sl) => sl.setLimits(0, 9, 1).setValue(s.newPagePanels).onChange((v) => void this.setControlValue("newPagePanels", v)));
 		this.newPanelBlocks(row().setName("Blocks in a new panel").setDesc(TEXT.newPanelBlocks));
+		row().setName("Ask before deleting a character's line").setDesc(TEXT.askDelete).addToggle((t) => t.setValue(s.askBeforeSpeakerDelete).onChange((v) => void this.setControlValue("askBeforeSpeakerDelete", v)));
 
 		heading("Numbering");
 		row().setName("Page numbers").addDropdown((d) => d.addOptions(PAGE_NUMBERS).setValue(s.pageNumberStyle).onChange((v) => void this.setControlValue("pageNumberStyle", v)));

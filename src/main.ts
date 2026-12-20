@@ -1,6 +1,6 @@
 import { App, normalizePath, Notice, Plugin, TFile, TFolder } from "obsidian";
 import { DEFAULT_SETTINGS, EXPORT_FOLDER, FILE_EXTENSION, SETTINGS_SCHEMA, VIEW_TYPE_COMIC, VIEW_TYPE_PROJECTS } from "./defaults";
-import { newDoc, normalizeDoc } from "./doc";
+import { loadPage, newDoc, normalizeDoc } from "./doc";
 import { ensureSections, typeKey } from "./palette";
 import { HOVER_SOURCE } from "./links";
 import { ExportImage, exportDocx } from "./export-docx";
@@ -20,6 +20,7 @@ import { addIssue, nextIssueName, projectOf, removePath, renamePath, safeFileNam
 import { ProjectsView, ProjectSuggestModal } from "./projects-view";
 import { ComicDoc, ComicProject, StorytellerSettings } from "./types";
 import { ComicView } from "./view";
+import { addToBible, BibleEntry, newBible, parseBible } from "./characters";
 
 export default class StorytellerPlugin extends Plugin {
 	settings: StorytellerSettings;
@@ -60,6 +61,21 @@ export default class StorytellerPlugin extends Plugin {
 			name: "Add page",
 			checkCallback: (checking) => this.withView(checking, (v) => v.addPage()),
 		});
+		this.addCommand({
+			id: "add-blank-page",
+			name: "Add blank page at the start (foreword)",
+			checkCallback: (checking) => this.withView(checking, (v) => v.addBlankPage(0)),
+		});
+		this.addCommand({ id: "find", name: "Find in this script", checkCallback: (checking) => this.withView(checking, (v) => v.openFind(false)) });
+		this.addCommand({ id: "find-replace", name: "Find and replace in this script", checkCallback: (checking) => this.withView(checking, (v) => v.openFind(true)) });
+		this.addCommand({
+			id: "show-characters",
+			name: "Show characters in this issue",
+			checkCallback: (checking) => this.withView(checking, (v) => v.showCharacters()),
+		});
+		this.addCommand({ id: "zoom-in", name: "Zoom in", checkCallback: (checking) => this.withView(checking, (v) => v.zoomBy(1)) });
+		this.addCommand({ id: "zoom-out", name: "Zoom out", checkCallback: (checking) => this.withView(checking, (v) => v.zoomBy(-1)) });
+		this.addCommand({ id: "zoom-reset", name: "Reset zoom to 100%", checkCallback: (checking) => this.withView(checking, (v) => v.zoomBy(0)) });
 		this.addCommand({
 			id: "toggle-read-mode",
 			name: "Toggle read mode",
@@ -153,7 +169,13 @@ export default class StorytellerPlugin extends Plugin {
 		this.settings.newPanelBlocks = [...(saved.newPanelBlocks ?? DEFAULT_SETTINGS.newPanelBlocks)];
 		this.settings.paletteSections = (saved.paletteSections ?? []).map((s) => ({ ...s, items: [...(s.items ?? [])] }));
 		this.settings.scriptFolders = [...(saved.scriptFolders ?? [])];
-		this.settings.projects = (saved.projects ?? []).map((p) => ({ ...p, exportFolder: p.exportFolder ?? null, issues: [...(p.issues ?? [])] }));
+		this.settings.projects = (saved.projects ?? []).map((p) => ({
+			...p,
+			exportFolder: p.exportFolder ?? null,
+			issues: [...(p.issues ?? [])],
+			dividers: (p.dividers ?? []).map((d) => ({ ...d })),
+		}));
+		this.settings.pageTemplates = (saved.pageTemplates ?? []).map((t) => ({ id: t.id, name: t.name, page: loadPage(t.page) }));
 		// Before stars, every block type showed under each panel; keep that until the user unstars some.
 		this.settings.quickAdd = [...(saved.quickAdd ?? this.settings.blockTypes.map((t) => typeKey(t.id)))];
 
@@ -170,6 +192,7 @@ export default class StorytellerPlugin extends Plugin {
 		delete (this.settings as { exportFolder?: string }).exportFolder;
 		// v3 had "paper" (always white) and "theme"; dark paper arrived in v4, following Obsidian by default.
 		if (!["auto", "light", "dark"].includes(this.settings.paperMode)) this.settings.paperMode = "auto";
+		if (typeof this.settings.zoom !== "number" || !(this.settings.zoom >= 0.5 && this.settings.zoom <= 2)) this.settings.zoom = 1;
 		// v5 adds the Freestyle block for existing installs too.
 		if ((saved.schema ?? 1) < 5 && !this.settings.blockTypes.some((t) => t.id === "freestyle")) {
 			const free = DEFAULT_SETTINGS.blockTypes.find((t) => t.id === "freestyle");
@@ -275,6 +298,54 @@ export default class StorytellerPlugin extends Plugin {
 		const s = this.settings;
 		const file = this.app.workspace.getActiveFile();
 		return (file && projectOf(s.projects, file.path)) || s.projects.find((p) => p.id === s.activeProject) || s.projects[0] || null;
+	}
+
+	// ---------------------------------------------------------------- character bible
+
+	/** The project's character bible note; made (in the scripts folder) when `create` is set and it doesn't exist. */
+	async bibleFile(project: ComicProject, create: boolean): Promise<TFile | null> {
+		const existing = project.bible ? this.app.vault.getAbstractFileByPath(project.bible) : null;
+		if (existing instanceof TFile) return existing;
+		const path = normalizePath(`${project.folder ? project.folder + "/" : ""}${safeFileName(project.name) || "Untitled"} - Characters.md`);
+		const found = this.app.vault.getAbstractFileByPath(path);
+		let file: TFile | null = found instanceof TFile ? found : null;
+		if (!file && create) {
+			await ensureVaultFolder(this.app, project.folder);
+			file = await this.app.vault.create(path, newBible(project.name));
+		}
+		if (file && project.bible !== file.path) {
+			project.bible = file.path;
+			await this.saveProjects();
+		}
+		return file;
+	}
+
+	/** The characters in a project's bible (none if it hasn't been made yet). */
+	async readBible(project: ComicProject): Promise<BibleEntry[]> {
+		const file = await this.bibleFile(project, false);
+		return file ? parseBible(await this.app.vault.cachedRead(file)) : [];
+	}
+
+	/** Adds headings for characters the bible doesn't have yet, making the note if needed. */
+	async addToBible(project: ComicProject, names: string[]) {
+		try {
+			const file = await this.bibleFile(project, true);
+			if (!file) return;
+			await this.app.vault.process(file, (md) => addToBible(md, names));
+			new Notice(`Added to ${file.basename}. Write their descriptions there.`);
+		} catch (e) {
+			new Notice(`Couldn't update the character bible: ${e instanceof Error ? e.message : String(e)}`);
+		}
+	}
+
+	/** Opens the bible in a new tab, at a character's heading if given. */
+	async openBible(project: ComicProject, name?: string) {
+		try {
+			const file = await this.bibleFile(project, true);
+			if (file) await this.app.workspace.openLinkText(file.path + (name ? "#" + name : ""), "", "tab");
+		} catch (e) {
+			new Notice(`Couldn't open the character bible: ${e instanceof Error ? e.message : String(e)}`);
+		}
 	}
 
 	/** Shows the Projects tab in the left sidebar, on `project` if given. */

@@ -333,6 +333,23 @@
 	gap: 16px;
 	min-width: min-content;
 }
+/* Zoom (toolbar − 100% +, or Ctrl+scroll): the paper, margin and images scale together. */
+.st-root .st-canvas { zoom: var(--st-zoom, 1); }
+.st-zoom { display: flex; align-items: center; gap: 0; }
+.st-root .st-zoom .st-zoom-level {
+	min-width: 3.4em;
+	padding: 0 4px;
+	font-size: var(--font-ui-smaller);
+	font-variant-numeric: tabular-nums;
+	color: var(--text-muted);
+	background: transparent;
+	box-shadow: none;
+}
+
+/* Blank pages (foreword, notes): no number, no panel labels. */
+.st-page.is-blank > .st-page-head .st-label { color: var(--st-sheet-muted); letter-spacing: 0.04em; }
+.st-page.is-blank .st-panel:not(.is-collapsed) > .st-panel-line { display: none; }
+.st-nav-num.is-blank { opacity: 0.6; }
 
 .st-sheet {
 	position: relative;
@@ -1851,3 +1868,128 @@
 	.st-float.st-float-flash { animation: none; }
 }
 .st-image-full-actions { border-top: none; padding-bottom: 0; }
+
+/* ===================================================================
+   Find and replace bar (Ctrl+F / Ctrl+H), under the toolbar
+   =================================================================== */
+.st-find {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	padding: 6px 10px;
+	border-bottom: 1px solid var(--background-modifier-border);
+	background: var(--background-secondary);
+}
+.st-find-row { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.st-find-replace-row { display: none; padding-left: 36px; }
+.st-find.is-replacing .st-find-replace-row { display: flex; }
+.st-root .st-find .st-find-expand .svg-icon { transition: transform 120ms; }
+.st-find.is-replacing .st-find-expand .svg-icon { transform: rotate(90deg); }
+.st-root .st-find .st-find-input { flex: 0 1 260px; min-width: 120px; }
+.st-find.has-no-results .st-find-input:first-of-type { border-color: var(--text-error); }
+.st-find-count { min-width: 6.5em; font-size: var(--font-ui-smaller); color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.st-find.has-no-results .st-find-count { color: var(--text-error); }
+.st-root .st-find .st-find-opt { min-width: 28px; font-size: var(--font-ui-smaller); font-weight: 600; color: var(--text-muted); }
+.st-root .st-find .st-find-opt.is-active { color: var(--text-on-accent); background: var(--interactive-accent); }
+.st-root .st-find .st-find-scope { max-width: 200px; }
+::highlight(st-find) { background-color: rgba(255, 200, 0, 0.35); }
+::highlight(st-find-current) { background-color: rgba(255, 140, 0, 0.75); color: #000; }
+
+/* ===================================================================
+   Characters window
+   =================================================================== */
+.st-characters-modal { width: min(640px, 92vw); }
+.st-chars-top { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+.st-chars-search { flex: 1 1 180px; }
+.st-chars-list { display: flex; flex-direction: column; gap: 2px; max-height: 60vh; overflow-y: auto; }
+.st-chars-row {
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	padding: 8px;
+	border-radius: 6px;
+	cursor: pointer;
+}
+.st-chars-row:hover, .st-chars-row:focus-visible { background: var(--background-modifier-hover); }
+.st-chars-row.is-offstage { cursor: default; opacity: 0.75; }
+.st-chars-text { flex: 1; min-width: 0; }
+.st-chars-name { font-weight: 600; letter-spacing: 0.02em; }
+.st-chars-meta { font-size: var(--font-ui-smaller); color: var(--text-muted); }
+.st-chars-desc {
+	margin-top: 2px;
+	font-size: var(--font-ui-small);
+	color: var(--text-normal);
+	white-space: pre-wrap;
+	display: -webkit-box;
+	-webkit-line-clamp: 3;
+	-webkit-box-orient: vertical;
+	overflow: hidden;
+}
+.st-root .st-chars-link, .st-chars-link {
+	padding: 0;
+	height: auto;
+	background: none;
+	box-shadow: none;
+	color: var(--text-accent);
+	font-size: var(--font-ui-smaller);
+	cursor: pointer;
+}
+.st-chars-head { margin: 12px 8px 4px; font-size: var(--font-ui-smaller); text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-faint); }
+.st-chars-empty, .st-chars-hint { padding: 8px; color: var(--text-muted); font-size: var(--font-ui-small); }
+
+/* "Delete this character's line?" choices */
+.st-choice-row { padding: 10px 0; }
+
+/* ===================================================================
+   Palette: Page types under Structure
+   =================================================================== */
+.st-pal-divider {
+	display: flex;
+	align-items: center;
+	gap: 6px;
+	margin: 10px 0 6px;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-faint);
+	letter-spacing: 0.04em;
+}
+.st-pal-divider::after { content: ""; flex: 1; border-top: 1px solid var(--background-modifier-border); }
+.st-pal-tip { margin: 2px 0 4px; }
+
+/* Spreads: a page that prints as two */
+.st-page.is-spread > .st-page-head .st-label::after {
+	content: "";
+	display: inline-block;
+	width: 1.2em;
+	height: 0.8em;
+	margin-left: 0.4em;
+	border: 1px solid currentColor;
+	border-radius: 1px;
+	background: linear-gradient(90deg, transparent calc(50% - 0.5px), currentColor calc(50% - 0.5px), currentColor calc(50% + 0.5px), transparent calc(50% + 0.5px));
+	opacity: 0.6;
+	vertical-align: baseline;
+}
+
+/* ===================================================================
+   Projects tab: act dividers in the issue list
+   =================================================================== */
+.st-proj-divider {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	margin: 10px 0 2px;
+	padding: 4px 6px;
+	border-radius: 4px;
+	font-size: var(--font-ui-smaller);
+	font-weight: 600;
+	text-transform: uppercase;
+	letter-spacing: 0.06em;
+	color: var(--text-muted);
+	cursor: grab;
+}
+.st-proj-divider::after { content: ""; flex: 1; border-top: 1px solid var(--background-modifier-border); }
+.st-proj-divider .st-proj-issue-more { order: 2; opacity: 0; }
+.st-proj-divider:hover .st-proj-issue-more { opacity: 1; }
+.st-proj-divider.is-dragging { opacity: 0.4; }
+.st-proj-divider.st-drop-after { box-shadow: inset 0 -2px 0 var(--interactive-accent); }
+.st-proj-issues > .st-proj-divider:first-child { margin-top: 0; }

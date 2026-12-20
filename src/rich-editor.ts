@@ -24,6 +24,11 @@ export interface CommentSpan {
 export interface RichEditorOptions {
 	/** Where to put the editor; leave out to place its `dom` yourself. */
 	parent?: HTMLElement;
+	/**
+	 * The document the editor will live in, when it's placed by hand. Needed in Obsidian's pop-out
+	 * windows: without it the editor reads the cursor and selection from the main window's document.
+	 */
+	root?: Document;
 	/** Classes for the editor's outer element. */
 	cls: string;
 	text: string;
@@ -82,6 +87,7 @@ export class RichEditor {
 
 		this.view = new EditorView({
 			parent: opts.parent,
+			root: opts.root,
 			state: EditorState.create({
 				doc: opts.text,
 				extensions: [
@@ -217,6 +223,21 @@ export class RichEditor {
 	/** Screen box of a raw offset, or null when it isn't laid out. */
 	coordsAt(pos: number): { left: number; right: number; top: number; bottom: number } | null {
 		return this.view.coordsAtPos(Math.min(pos, this.view.state.doc.length), 1) ?? this.view.coordsAtPos(Math.min(pos, this.view.state.doc.length), -1);
+	}
+
+	/** A DOM range over raw offsets [from, to), for painting find matches; null when it isn't drawn. */
+	domRange(from: number, to: number): Range | null {
+		const len = this.view.state.doc.length;
+		try {
+			const a = this.view.domAtPos(Math.min(from, len), 1);
+			const b = this.view.domAtPos(Math.min(to, len), -1);
+			const range = this.view.dom.ownerDocument.createRange();
+			range.setStart(a.node, a.offset);
+			range.setEnd(b.node, b.offset);
+			return range;
+		} catch {
+			return null;
+		}
 	}
 
 	/** Repaints comment marks (after comments are added, removed or selected). */

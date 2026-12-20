@@ -4,8 +4,8 @@ import { FILE_EXTENSION, VIEW_TYPE_COMIC, VIEW_TYPE_PROJECTS } from "./defaults"
 import { normalizeDoc, uid } from "./doc";
 import { browseForFolder, canBrowseFolders, cleanFolder, exportFolderLabel, isSystemPath, shortPath, vaultFolders } from "./locations";
 import { ConfirmModal, PromptModal } from "./modals";
-import { addStats, emptyStats, isInside, IssueStats, issueStats, moveIssue, naturalSort, projectOf } from "./projects";
-import { ComicProject } from "./types";
+import { addDivider, addStats, dividersAt, emptyStats, isInside, IssueStats, issueStats, moveIssue, naturalSort, projectOf, removeIssue, stepIssue } from "./projects";
+import { ComicProject, ProjectDivider } from "./types";
 
 type Tab = "issues" | "stats";
 
@@ -22,6 +22,7 @@ export class ProjectsView extends ItemView {
 	private statsCache = new Map<string, { mtime: number; stats: IssueStats | null }>();
 	private renderTimer: number | null = null;
 	private dragFrom = -1;
+	private dragDivider: ProjectDivider | null = null;
 
 	constructor(leaf: WorkspaceLeaf, private plugin: StorytellerPlugin) {
 		super(leaf);
@@ -202,13 +203,23 @@ export class ProjectsView extends ItemView {
 			list.createDiv({ cls: "st-proj-hint", text: "No issues yet. Create the first one below, or add scripts already in the folder." });
 		}
 		const rows: HTMLElement[] = [];
-		for (let i = 0; i < project.issues.length; i++) rows.push(await this.issueRow(list, project, i));
+		const dividers = dividersAt(project);
+		const n = project.issues.length;
+		for (let i = 0; i <= n; i++) {
+			// Acts and other dividers sit above the issue they start with (or at the end of the list).
+			for (const d of dividers) if (Math.min(d.before, n) === i) this.dividerRow(list, project, d);
+			if (i < n) rows.push(await this.issueRow(list, project, i));
+		}
 
 		const actions = body.createDiv("st-proj-actions");
 		const add = actions.createEl("button", { cls: "mod-cta" });
 		setIcon(add.createSpan("st-proj-btn-icon"), "plus");
 		add.createSpan({ text: `New issue #${project.issues.length + 1}` });
 		add.addEventListener("click", () => void this.plugin.createIssue(project));
+		const divide = actions.createEl("button");
+		setIcon(divide.createSpan("st-proj-btn-icon"), "separator-horizontal");
+		divide.createSpan({ text: "Add divider" });
+		divide.addEventListener("click", () => this.newDivider(project, project.issues.length));
 		if (project.issues.length) {
 			const all = actions.createEl("button");
 			setIcon(all.createSpan("st-proj-btn-icon"), "file-output");
@@ -299,7 +310,7 @@ export class ProjectsView extends ItemView {
 			return e.clientY > r.top + r.height / 2;
 		};
 		row.addEventListener("dragover", (e) => {
-			if (this.dragFrom < 0) return;
+			if (this.dragFrom < 0 && !this.dragDivider) return;
 			e.preventDefault();
 			const below = after(e);
 			row.toggleClass("st-drop-after", below);
@@ -307,11 +318,24 @@ export class ProjectsView extends ItemView {
 		});
 		row.addEventListener("dragleave", () => row.removeClasses(["st-drop-before", "st-drop-after"]));
 		row.addEventListener("drop", (e) => {
-			if (this.dragFrom < 0) return;
+			if (this.dragFrom < 0 && !this.dragDivider) return;
 			e.preventDefault();
-			let to = i + (after(e) ? 1 : 0);
+			if (this.dragDivider) {
+				// A divider dropped on an issue: it now sits above (or below) that issue.
+				this.dragDivider.before = i + (after(e) ? 1 : 0);
+				this.dragDivider = null;
+				return void this.plugin.saveProjects();
+			}
+			if (this.dragFrom === i) {
+				// Dropped on itself: nothing moves (not even across the divider above it).
+				this.dragFrom = -1;
+				return;
+			}
+			const below = after(e);
+			let to = i + (below ? 1 : 0);
 			if (this.dragFrom < to) to--;
-			moveIssue(project, this.dragFrom, to);
+			// Dropped under an issue: it joins that issue's act, above any divider that follows.
+			moveIssue(project, this.dragFrom, to, below);
 			this.dragFrom = -1;
 			void this.plugin.saveProjects();
 		});
@@ -338,8 +362,11 @@ export class ProjectsView extends ItemView {
 			);
 			menu.addSeparator();
 		}
-		menu.addItem((it) => it.setTitle("Move up").setIcon("arrow-up").setDisabled(i === 0).onClick(() => (moveIssue(project, i, i - 1), save())));
-		menu.addItem((it) => it.setTitle("Move down").setIcon("arrow-down").setDisabled(i === n - 1).onClick(() => (moveIssue(project, i, i + 1), save())));
+		const dividers = project.dividers ?? [];
+		const topmost = i === 0 && !dividers.some((d) => d.before === 0);
+		const bottom = i === n - 1 && !dividers.some((d) => d.before >= n);
+		menu.addItem((it) => it.setTitle("Move up").setIcon("arrow-up").setDisabled(topmost).onClick(() => (stepIssue(project, i, -1), save())));
+		menu.addItem((it) => it.setTitle("Move down").setIcon("arrow-down").setDisabled(bottom).onClick(() => (stepIssue(project, i, 1), save())));
 		menu.addItem((it) =>
 			it.setTitle("Change issue number…").setIcon("list-ordered").setDisabled(n < 2).onClick(() =>
 				new PromptModal(this.app, `Issue number (1–${n})`, String(i + 1), (v) => {
@@ -350,15 +377,91 @@ export class ProjectsView extends ItemView {
 				}).open()
 			)
 		);
+		menu.addItem((it) => it.setTitle("Add divider above…").setIcon("separator-horizontal").onClick(() => this.newDivider(project, i)));
 		menu.addSeparator();
 		menu.addItem((it) =>
 			it.setTitle("Remove from project").setIcon("x").onClick(() => {
-				project.issues.splice(i, 1);
+				removeIssue(project, i);
 				save();
 				new Notice(file ? `Removed “${file.basename}” from ${project.name}. The file is still in your vault.` : "Removed from the project.");
 			})
 		);
 		return menu;
+	}
+
+	/** Asks for a name (Act I, Part Two…) and adds a divider above issue `before`. */
+	private newDivider(project: ComicProject, before: number) {
+		const count = (project.dividers ?? []).length;
+		const roman = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"][count] ?? String(count + 1);
+		new PromptModal(this.app, "Divider name", `Act ${roman}`, (name) => {
+			addDivider(project, name, before, uid());
+			void this.plugin.saveProjects();
+		}).open();
+	}
+
+	/** A named divider in the issue list: drag it onto an issue to move it; right-click to rename or remove it. */
+	private dividerRow(list: HTMLElement, project: ComicProject, d: ProjectDivider) {
+		const row = list.createDiv({ cls: "st-proj-divider", attr: { role: "separator", draggable: "true", "aria-label": d.name } });
+		row.createSpan({ cls: "st-proj-divider-name", text: d.name });
+		const save = () => void this.plugin.saveProjects();
+		const menu = (e: MouseEvent) => {
+			const m = new Menu();
+			m.addItem((it) =>
+				it.setTitle("Rename divider").setIcon("pencil").onClick(() =>
+					new PromptModal(this.app, "Divider name", d.name, (name) => {
+						d.name = name;
+						save();
+					}).open()
+				)
+			);
+			m.addItem((it) => it.setTitle("Move up").setIcon("arrow-up").setDisabled(d.before <= 0).onClick(() => ((d.before = Math.min(d.before, project.issues.length) - 1), save())));
+			m.addItem((it) => it.setTitle("Move down").setIcon("arrow-down").setDisabled(d.before >= project.issues.length).onClick(() => ((d.before += 1), save())));
+			m.addSeparator();
+			m.addItem((it) =>
+				it.setTitle("Remove divider").setIcon("x").onClick(() => {
+					project.dividers = (project.dividers ?? []).filter((x) => x !== d);
+					save();
+				})
+			);
+			m.showAtMouseEvent(e);
+		};
+		row.addEventListener("contextmenu", (e) => {
+			e.preventDefault();
+			menu(e);
+		});
+		const more = this.iconButton(row, "more-vertical", "Divider options", (e) => {
+			e.stopPropagation();
+			menu(e);
+		});
+		more.addClass("st-proj-issue-more");
+		row.addEventListener("dragstart", (e) => {
+			this.dragDivider = d;
+			row.addClass("is-dragging");
+			e.dataTransfer?.setData("text/plain", d.name);
+			if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+		});
+		row.addEventListener("dragend", () => {
+			this.dragDivider = null;
+			row.removeClass("is-dragging");
+			list.querySelectorAll(".st-drop-before, .st-drop-after").forEach((r) => r.removeClasses(["st-drop-before", "st-drop-after"]));
+		});
+		// An issue dropped on a divider becomes the first issue under it.
+		row.addEventListener("dragover", (e) => {
+			if (this.dragFrom < 0) return;
+			e.preventDefault();
+			row.addClass("st-drop-after");
+		});
+		row.addEventListener("dragleave", () => row.removeClass("st-drop-after"));
+		row.addEventListener("drop", (e) => {
+			if (this.dragFrom < 0) return;
+			e.preventDefault();
+			const from = this.dragFrom;
+			this.dragFrom = -1;
+			let to = Math.min(d.before, project.issues.length);
+			if (from < to) to--;
+			moveIssue(project, from, to);
+			save();
+		});
 	}
 
 	private async openIssue(path: string, e?: MouseEvent) {

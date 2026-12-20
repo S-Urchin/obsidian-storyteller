@@ -13,6 +13,7 @@ import {
 	DEFAULT_FREE_FORMAT,
 	FreeFormat,
 	NoteReply,
+	PageTemplate,
 	SideNote,
 } from "./types";
 import { loadBlockImage } from "./images";
@@ -64,6 +65,45 @@ export function newPage(settings: StorytellerSettings): Page {
 	const panels: Panel[] = [];
 	for (let i = 0; i < Math.max(0, settings.newPagePanels); i++) panels.push(newPanel(settings));
 	return { ...meta(), collapsed: false, panels };
+}
+
+/** A page with `count` panels, each with the usual new-panel blocks. */
+export function newPanelsPage(settings: StorytellerSettings, count: number): Page {
+	const panels: Panel[] = [];
+	for (let i = 0; i < Math.max(0, Math.min(count, 50)); i++) panels.push(newPanel(settings));
+	return { ...meta(), collapsed: false, panels };
+}
+
+/** A saved page layout: what "Save page as template" keeps (structure, block types, speakers and text). */
+export function templateFromPage(page: Page, name: string): PageTemplate {
+	const copy = cloneWithNewIds(page);
+	const clean = (m: ItemMeta) => {
+		m.revision = false;
+		m.pinned = false;
+		m.notes = [];
+	};
+	clean(copy);
+	copy.collapsed = false;
+	for (const panel of copy.panels) {
+		clean(panel);
+		panel.collapsed = false;
+		for (const block of panel.blocks) {
+			clean(block);
+			delete block.image;
+		}
+	}
+	return { id: uid(), name, page: copy };
+}
+
+/** A new page made from a template, with fresh ids. */
+export function pageFromTemplate(template: PageTemplate): Page {
+	return cloneWithNewIds(template.page);
+}
+
+/** A blank page (for a foreword or notes): not numbered, with one freestyle block to write in. */
+export function newBlankPage(settings: StorytellerSettings): Page {
+	const type = settings.blockTypes.find((t) => t.style === "freestyle") ?? settings.blockTypes.find((t) => t.style === "description") ?? findType(settings, "description");
+	return { ...meta(), collapsed: false, blank: true, panels: [{ ...meta(), collapsed: false, blocks: [newBlock(type)] }] };
 }
 
 export function defaultByline(settings: StorytellerSettings): string {
@@ -192,9 +232,12 @@ function loadPanel(v: unknown): Panel {
 	return panel;
 }
 
-function loadPage(v: unknown): Page {
+export function loadPage(v: unknown): Page {
 	const o = obj(v);
-	return { ...loadMeta(o), collapsed: !!o.collapsed, panels: list(o.panels).map(loadPanel) };
+	const page: Page = { ...loadMeta(o), collapsed: !!o.collapsed, panels: list(o.panels).map(loadPanel) };
+	if (o.blank) page.blank = true;
+	if (o.spread) page.spread = true;
+	return page;
 }
 
 /** Builds a clean document from parsed JSON, filling in anything missing so older or hand-edited files still load. */
@@ -251,6 +294,51 @@ export function pageLabel(index: number, style: PageNumberStyle): string {
 	return "PAGE " + (style === "words" ? numberToWords(index + 1) : String(index + 1));
 }
 
+/** How many printed pages a page stands for: none when blank, two for a spread. */
+export function pageSpan(page: Page): number {
+	return page.blank ? 0 : page.spread ? 2 : 1;
+}
+
+/** The printed page numbers of page `pi` (1-based, first and last; equal unless it's a spread), or null for a blank page. */
+export function pageNumbers(doc: ComicDoc, pi: number): [number, number] | null {
+	const page = doc.pages[pi];
+	if (!page || page.blank) return null;
+	let before = 0;
+	for (let i = 0; i < pi; i++) before += pageSpan(doc.pages[i]);
+	return [before + 1, before + pageSpan(page)];
+}
+
+/** The first printed page number of page `pi`, or null for a blank page. */
+export function pageNumber(doc: ComicDoc, pi: number): number | null {
+	return pageNumbers(doc, pi)?.[0] ?? null;
+}
+
+/** "4" or "4–5" (a spread), or null for a blank page. */
+export function pageNumberText(doc: ComicDoc, pi: number): string | null {
+	const n = pageNumbers(doc, pi);
+	return n ? (n[0] === n[1] ? String(n[0]) : `${n[0]}\u2013${n[1]}`) : null;
+}
+
+/** Page `pi` as it's named in lists: "Page 4", "Pages 4–5" (a spread) or "Blank page". */
+export function pageName(doc: ComicDoc, pi: number): string {
+	const n = pageNumbers(doc, pi);
+	return !n ? "Blank page" : n[0] === n[1] ? `Page ${n[0]}` : `Pages ${n[0]}\u2013${n[1]}`;
+}
+
+/** The heading of page `pi`: PAGE FOUR, PAGES FOUR–FIVE for a spread, or BLANK PAGE. */
+export function pageHeading(doc: ComicDoc, pi: number, style: PageNumberStyle): string {
+	const n = pageNumbers(doc, pi);
+	if (!n) return "BLANK PAGE";
+	if (n[0] === n[1]) return pageLabel(n[0] - 1, style);
+	const num = (k: number) => (style === "words" ? numberToWords(k) : String(k));
+	return `PAGES ${num(n[0])}\u2013${num(n[1])}`;
+}
+
+/** Printed pages in the issue: blank pages don't count, spreads count twice. */
+export function printedPageCount(doc: ComicDoc): number {
+	return doc.pages.reduce((n, p) => n + pageSpan(p), 0);
+}
+
 export function panelLabel(index: number): string {
 	return "Panel " + (index + 1) + ":";
 }
@@ -296,8 +384,8 @@ export function collectSpeakers(doc: ComicDoc): string[] {
 }
 
 /** "Page 3 › Panel 2 › Dialogue" style location string. */
-export function describeRef(ref: ItemRef, settings: StorytellerSettings): string {
-	const parts = [`Page ${ref.pageIndex + 1}`];
+export function describeRef(ref: ItemRef, settings: StorytellerSettings, doc?: ComicDoc): string {
+	const parts = [doc ? pageName(doc, ref.pageIndex) : `Page ${ref.pageIndex + 1}`];
 	if (ref.panelIndex !== undefined) parts.push(`Panel ${ref.panelIndex + 1}`);
 	if (ref.block) {
 		const type = findType(settings, ref.block.typeId);

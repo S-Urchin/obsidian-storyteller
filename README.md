@@ -6,11 +6,54 @@ Scripts are `.comic` files with their own editor. The layout follows Greg Pak's 
 
 ![The editor: block palette, pages list, script and comments](docs/editor.png)
 
+**New in 0.8.0:** [find & replace, a character list and bible, blank pages for forewords, spreads, page templates, act dividers and zoom](#whats-new-in-080).
+
 **New in 0.7.1:** [float a reference image](#floating-images) in a window you can drag and resize while you keep writing, a tidier image button, *Add image to panel…* in the right-click menu, and every setting in Obsidian's settings search.
 
 **New in 0.7.0:** [reference images on any line](#reference-images), an idea by Yodamon.
 
-**Contents:** [Quick start](#quick-start) · [Writing](#writing) · [Reference images](#reference-images) · [Organising a script](#organising-a-script) · [Projects](#projects) · [Exporting to Word](#exporting-to-word) · [Keyboard shortcuts](#keyboard-shortcuts) · [Settings](#settings) · [Install](#install) · [Tips](#tips) · [Privacy](#privacy) · [Credits](#credits)
+**Contents:** [What's new](#whats-new-in-080) · [Quick start](#quick-start) · [Writing](#writing) · [Reference images](#reference-images) · [Organising a script](#organising-a-script) · [Projects](#projects) · [Exporting to Word](#exporting-to-word) · [Keyboard shortcuts](#keyboard-shortcuts) · [Settings](#settings) · [Install](#install) · [Tips](#tips) · [Privacy](#privacy) · [Credits](#credits)
+
+## What's new in 0.8.0
+
+### Find & replace
+
+Press **Ctrl+F** to find, **Ctrl+H** to replace, or click the search icon. Matches are highlighted on the page, and **Enter** / **Shift+Enter** step through them. Search all text, only lettering, only descriptions, or just one character's lines, with *match case* and *whole words* options. Replacing keeps bold, italics and highlights, and comments stay on their words. **Ctrl+Z** undoes a *Replace all* in one step.
+
+![Replacing a word everywhere, then searching only MAYA's lines](docs/find.gif)
+
+### Characters and the character bible
+
+Click the people icon in the toolbar to see everyone who speaks in this issue: their lines, words and pages. Click a name to jump to their first line, or the pencil to **rename them throughout this issue** (other issues stay as they are).
+
+Scripts in a [project](#projects) share a **character bible**: a Markdown note (`<Project> - Characters.md` in the project folder) with a `## NAME` heading per character. The character list shows each description, adds missing characters for you, and the names are suggested as you type a speaker.
+
+![Opening the character list and renaming MAYA to MAYA CHEN](docs/characters.gif)
+
+### Deleting a character's line asks first
+
+Deleting a dialogue or thought block with a speaker offers to keep the words instead: change the block's type, make it freestyle without a name, or give it to another speaker. You can still delete it, and turn the question off (*Settings → New pages and panels*).
+
+![Deleting MAYA's line and keeping the words as a freestyle block](docs/delete-line.gif)
+
+### Blank pages, spreads, page templates and zoom
+
+- **Blank pages** have no number and no panel labels, for a foreword, afterword or notes. Right-click a page → *Insert blank page before*, or tick *Blank page* on any page. Page numbering skips them, in the editor, Read mode and Word.
+- **Spreads:** right-click a page → *Double-page spread*. It becomes `PAGES FOUR–FIVE` and the pages after it move on by one.
+- **Page types** in the palette's Structure group: a default page, a blank page, an *n-panel page* (it asks how many), and your own templates. Right-click any page → *Save page as template…*; right-click a template to rename or delete it.
+- **Zoom** the paper with **− 100% +** in the toolbar or **Ctrl+scroll**. It doesn't change the export.
+
+![Adding a foreword page, making page one a spread, adding a 3-panel page and zooming](docs/page-types.gif)
+
+### Act dividers in Projects
+
+Group a series' issues into acts or parts: *Add divider* under the issue list, or right-click an issue → *Add divider above…*. Drag issues across dividers or move them with the menu; drag a divider onto an issue to move it. Issue numbers stay continuous.
+
+![Adding Act I and Act II, then moving issue 2 into Act II](docs/acts.gif)
+
+### Fixes
+
+- Typing in a script opened in its own window (*Open in new window*): Backspace no longer sends the cursor to the start of the text, and selecting words for highlighting works.
 
 ## Quick start
 
@@ -129,6 +172,8 @@ Stats update as you write.
 | Ctrl/Cmd + Shift + H | Highlight |
 | Ctrl/Cmd + Alt + M | Comment on the selected words |
 | Ctrl/Cmd + E | Edit / Read mode |
+| Ctrl/Cmd + F / H | Find / find and replace |
+| Ctrl/Cmd + scroll | Zoom the paper |
 | Ctrl/Cmd + Enter | New block of the same type |
 | Ctrl/Cmd + Shift + Enter | New panel |
 | Alt + ↑ / ↓ | Move the current block |
@@ -136,13 +181,14 @@ Stats update as you write.
 | Ctrl/Cmd + Z / Shift + Z | Undo / redo (outside text fields) |
 | ? or Ctrl/Cmd + / | Help and all shortcuts |
 
-Commands in the command palette: *New comic script*, *Open comic projects*, *New issue in the current project*, *Export current script as .docx*, and more.
+Commands in the command palette: *New comic script*, *Open comic projects*, *New issue in the current project*, *Export current script as .docx*, *Find and replace in this script*, *Show characters in this issue*, *Add blank page at the start (foreword)*, *Zoom in / out*, and more.
 
 ## Settings
 
 | Section | What you can change |
 | --- | --- |
 | Block types | Your own block types, and which blocks a new panel starts with |
+| New pages and panels | Panels on a new page, blocks in a new panel, asking before deleting a character's line |
 | Numbering | `PAGE ONE` or `PAGE 1`; balloon numbers per page, per panel, or off |
 | Editor appearance | Draft font and size, light / dark / auto paper, animations, your name |
 | Word export | Comments, revision markers, highlights, visual references appendix, page breaks, Word font, open after export, export folders |

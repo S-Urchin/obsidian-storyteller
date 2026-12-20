@@ -303,6 +303,8 @@ export class HelpModal extends Modal {
 					["Drag the palette edge", "Wider palette = edit blocks in place"],
 					["Sun/moon button", "Light or dark paper (right-click for Auto)"],
 					["Ctrl+E", "Switch between Edit and Read mode"],
+					["Ctrl+F / Ctrl+H", "Find / find and replace in this script"],
+					["Ctrl+scroll", "Zoom the paper in or out"],
 					["Alt+PageUp / Alt+PageDown", "Previous / next page"],
 					["Double-click (in Read mode)", "Edit that line"],
 					["? / Ctrl+/", "Open this help"],
@@ -437,6 +439,75 @@ export class PagePickerModal extends Modal {
 		if (!c || c.disabled) return;
 		this.close();
 		this.onChoose(c.index);
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
+/** What to do with a line that has a character's name on it, instead of (or before) deleting it. */
+export type SpeakerLineChoice =
+	| { kind: "delete"; dontAsk: boolean }
+	| { kind: "freestyle" }
+	| { kind: "retype"; typeId: string }
+	| { kind: "rename"; speaker: string };
+
+/** Asked before deleting a dialogue/thought block with a speaker: delete it, or keep the words some other way. */
+export class SpeakerLineModal extends Modal {
+	constructor(app: App, private speaker: string, private types: BlockType[], private onChoose: (choice: SpeakerLineChoice) => void) {
+		super(app);
+	}
+
+	onOpen() {
+		this.titleEl.setText(`Delete ${this.speaker}'s line?`);
+		this.contentEl.createEl("p", { text: "You can keep the words instead: change the block's type, make it freestyle without a name, or give it to another speaker." });
+		const choose = (c: SpeakerLineChoice) => {
+			this.close();
+			this.onChoose(c);
+		};
+		let typeId = this.types[0]?.id ?? "";
+		if (this.types.length) {
+			new Setting(this.contentEl)
+				.setName("Change block type")
+				.setDesc("Keeps the words. Types without a speaker drop the name.")
+				.addDropdown((d) => {
+					for (const t of this.types) d.addOption(t.id, t.name);
+					d.setValue(typeId).onChange((v) => (typeId = v));
+				})
+				.addButton((b) => b.setButtonText("Change").onClick(() => choose({ kind: "retype", typeId })));
+		}
+		new Setting(this.contentEl)
+			.setName("Make it freestyle")
+			.setDesc("Removes the name and keeps the words as a freestyle block.")
+			.addButton((b) => b.setButtonText("Make freestyle").onClick(() => choose({ kind: "freestyle" })));
+		let speaker = this.speaker;
+		new Setting(this.contentEl)
+			.setName("Rename speaker")
+			.setDesc("Keeps the block; only this line changes speaker.")
+			.addText((t) => {
+				t.setValue(speaker).onChange((v) => (speaker = v));
+				t.inputEl.addEventListener("keydown", (e) => {
+					if (e.key === "Enter" && speaker.trim()) {
+						e.preventDefault();
+						choose({ kind: "rename", speaker: speaker.trim() });
+					}
+				});
+			})
+			.addButton((b) => b.setButtonText("Rename").onClick(() => speaker.trim() && choose({ kind: "rename", speaker: speaker.trim() })));
+		let dontAsk = false;
+		new Setting(this.contentEl)
+			.setName("Delete the block")
+			.setDesc("Undo (Ctrl+Z) brings it back.")
+			.addButton((b) => {
+				b.buttonEl.addClass("mod-warning");
+				b.setButtonText("Delete").onClick(() => choose({ kind: "delete", dontAsk }));
+			});
+		new Setting(this.contentEl)
+			.setName("Don't ask again")
+			.setDesc("Deleting just deletes from now on. Turn the question back on in the plugin's settings.")
+			.addToggle((t) => t.onChange((v) => (dontAsk = v)));
+		this.contentEl.querySelectorAll(".setting-item").forEach((r) => r.addClass("st-choice-row"));
 	}
 
 	onClose() {
