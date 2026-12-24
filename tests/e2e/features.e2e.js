@@ -369,6 +369,56 @@ async function test(name, fn) {
 		assert.equal(look.loc, "none");
 	});
 
+	// Every kind of draggable thing: a block, a panel, a page, a palette chip and a Pages list entry.
+	const DRAGGABLES = [".st-sheet .st-block", ".st-sheet .st-panel", ".st-sheet .st-page", ".st-palette .st-chip", ".st-nav-item"];
+	/** Runs a drag of `sel` by events, ending before the next frame (`quick`) or cancelled later; returns what is dimmed. */
+	const cancelledDrag = (win, sel, quick) =>
+		win.evaluate(
+			async (sel, quick) => {
+				const el = [...document.querySelectorAll(sel)].find((e) => !e.matches(".st-item") || e.querySelector(".st-handle:not(.is-disabled)")?.closest(".st-item") === e);
+				if (!el) throw new Error("nothing to drag: " + sel);
+				const wait = () => new Promise((r) => setTimeout(r, 150));
+				const dimmed = () => document.querySelectorAll(".is-dragging").length;
+				el.dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer: new DataTransfer() }));
+				if (!quick) await wait();
+				const during = dimmed();
+				el.dispatchEvent(new DragEvent("dragend", { bubbles: true }));
+				await wait();
+				return { during, after: dimmed(), active: !!document.querySelector(".is-drag-active") };
+			},
+			sel,
+			quick
+		);
+	const assertNothingStaysGrey = async (win) => {
+		for (const sel of DRAGGABLES) {
+			assert.deepEqual(await cancelledDrag(win, sel, true), { during: 0, after: 0, active: false }, "quick drag of " + sel);
+			assert.deepEqual(await cancelledDrag(win, sel, false), { during: 1, after: 0, active: false }, "cancelled drag of " + sel);
+		}
+	};
+
+	await test("grey while dragging: nothing stays grey after a quick or cancelled drag", async () => {
+		await reset();
+		await assertNothingStaysGrey(page);
+	});
+
+	await test("grey while dragging: nothing stays grey in a pop-out window", async () => {
+		await reset();
+		const before = new Set((await browser.pages()).map((p) => p.target()._targetId));
+		await page.evaluate(async (FILE) => app.workspace.openPopoutLeaf().openFile(app.vault.getAbstractFileByPath(FILE)), FILE);
+		await sleep(2000);
+		const pop = (await browser.pages()).find((p) => !before.has(p.target()._targetId));
+		assert.ok(pop, "pop-out window found");
+		try {
+			await pop.waitForSelector(".st-sheet .st-block", { timeout: 5000 });
+			await assertNothingStaysGrey(pop);
+		} finally {
+			await page.evaluate(() => {
+				for (const leaf of app.workspace.getLeavesOfType("storyteller-comic-view")) if (leaf.getContainer() !== app.workspace.rootSplit) leaf.detach();
+			});
+			await sleep(500);
+		}
+	});
+
 	await test("pop-out window: Backspace stays put and selected words can be highlighted", async () => {
 		await reset();
 		const before = new Set((await browser.pages()).map((p) => p.target()._targetId));

@@ -55,6 +55,7 @@ Group a series' issues into acts or parts: *Add divider* under the issue list, o
 
 - Typing in a script opened in its own window (*Open in new window*): Backspace no longer sends the cursor to the start of the text, and selecting words for highlighting works.
 - **0.8.1:** comments line up with their words at any zoom (they drifted down the page when zoomed). The cards are simpler: a short summary until you click one, then it opens and slides to its line. The grey column behind them is gone.
+- **Next update:** small fix: a page, panel or block no longer stays greyed out after a very quick drag, or after a cancelled drag in its own window.
 
 ## Quick start
 

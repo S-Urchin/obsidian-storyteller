@@ -383,7 +383,6 @@ export class ComicView extends TextFileView {
 		// shortcuts (Ctrl+Z, Ctrl+/) inside this view instead of losing them to the page.
 		this.contentEl.tabIndex = -1;
 		this.contentEl.addEventListener("keydown", (e) => this.onKeydown(e));
-		this.registerDomEvent(window, "dragend", () => this.endDrag());
 		// Obsidian's light/dark switch: Auto paper recolours via CSS; keep the sun/moon icon in step.
 		this.registerEvent(this.app.workspace.on("css-change", () => this.updatePaperIcon()));
 		// A referenced image was added, changed or deleted in the vault: redraw its thumbnail.
@@ -4067,7 +4066,12 @@ export class ComicView extends TextFileView {
 		this.drag = payload;
 		e.dataTransfer?.setData(DRAG_MIME, "1");
 		if (e.dataTransfer) e.dataTransfer.effectAllowed = payload.kind.startsWith("new") || payload.kind === "preset" ? "copy" : "move";
-		window.requestAnimationFrame(() => el.addClass("is-dragging"));
+		// On the item, not `window`: in a pop-out window the event never reaches the main one.
+		el.addEventListener("dragend", () => this.endDrag(), { once: true });
+		// A quick drag can end before this frame; dimming then would leave the item stuck grey.
+		window.requestAnimationFrame(() => {
+			if (this.drag === payload) el.addClass("is-dragging");
+		});
 		this.contentEl.addClass("is-drag-active");
 	}
 
